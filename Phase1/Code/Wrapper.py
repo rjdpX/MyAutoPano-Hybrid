@@ -90,7 +90,7 @@ def get_corners_from_harris(img, gray, show_visualization=False):
 def get_corners_using_shi_tomasi(img):
 
     gray_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    num_corners = 1000
+    num_corners = 150
     quality_val = 0.01
     min_dist_between_corners = 10
 
@@ -617,7 +617,7 @@ def main():
                 img_files[reference_idx],
                 img_files[i],
                 pair_name=f"{set_dir.name}_ref{reference_idx+1}_to_Img{i+1}",
-                ratio_threshold=0.75,
+                ratio_threshold=0.7,
             )
             
             if len(matches) < 10:
