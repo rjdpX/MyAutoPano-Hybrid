@@ -1,0 +1,4 @@
+*.zip
+Phase2/Data/*.zip
+__pycache__/
+*.pyc
