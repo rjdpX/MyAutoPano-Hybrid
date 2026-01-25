@@ -49,44 +49,6 @@ def read_imgs(DIR_PATH):
     return img_files, img_files_gray
 
 
-def get_corners_from_harris(img, gray, show_visualization=False):
-
-    gray_f32 = np.float32(gray)
-
-    block_size = 3
-    ksize = 3
-    k = 0.04
-
-    dst_before = cv2.cornerHarris(gray_f32, block_size, ksize, k)
-
-    dst_after = cv2.dilate(dst_before, None)
-
-    dst_diff = dst_after - dst_before
-
-    img_before = img.copy()
-    img_after = img.copy()
-
-    thresh_ratio = 0.01
-    img_before[dst_before > thresh_ratio * dst_before.max()] = [0, 0, 255]
-    img_after[dst_after > thresh_ratio * dst_after.max()] = [0, 0, 255]
-
-    if show_visualization:
-        cv2.imshow("Harris response BEFORE dilation", dst_before)
-        cv2.imshow("Harris response AFTER dilation", dst_after)
-        cv2.imshow("Harris response DIFF (after - before)", dst_diff)
-
-        cv2.imshow("Corners BEFORE dilation", img_before)
-        cv2.imshow("Corners AFTER dilation", img_after)
-
-        cv2.waitKey(0)
-        cv2.destroyAllWindows()
-
-    ys, xs = np.where(dst_before > thresh_ratio * dst_before.max())
-    candidates = np.stack([xs, ys], axis=1).astype(np.float32)
-
-    return candidates, img_after
-
-
 def get_corners_using_shi_tomasi(img):
 
     gray_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -113,19 +75,9 @@ def get_corners_using_shi_tomasi(img):
     return candidates, img
 
 
-def view_img(img):
-    cv2.imshow("Image window", img)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
-
-
 def save_img(img, img_name):
     cv2.imwrite(img_name, img)
     print(f"{img_name} saved successfully!")
-
-
-def strength_score(points):
-    return
 
 
 def apply_ANMS(
@@ -201,7 +153,7 @@ def get_feature_descriptors(gray_img, feature_pts, patch_size, output_shape):
 
 
 def get_feature_matching(
-    desc_1, desc_2, pts_1, pts_2, img_1, img_2, ratio_threshold=0.7, pair_name=""
+    desc_1, desc_2, pts_1, pts_2, img_1, img_2, ratio_threshold=0.7, pair_name="", save_match_img=True
 ):
 
     desc_1_reshaped = desc_1.reshape(desc_1.shape[0], -1)
@@ -227,31 +179,22 @@ def get_feature_matching(
                 cv2.DMatch(_queryIdx=i, _trainIdx=best_idx, _distance=best_ssd)
             )
 
-    kp_1 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in pts_1]
-    kp_2 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in pts_2]
+    print(f"    Matches found: {len(matched_pairs)}")
 
-    matched_img = cv2.drawMatches(
-        img1=img_1,
-        keypoints1=kp_1,
-        img2=img_2,
-        keypoints2=kp_2,
-        matches1to2=matched_pairs,
-        outImg=None,
-        flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
-    )
+    if save_match_img:
+        kp_1 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in pts_1]
+        kp_2 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in pts_2]
 
-    print(f"\n{'='*50}")
-    print(f"Feature Matching: {pair_name}")
-    print(f"{'='*50}")
-    print(f"Total features in image 1: {len(desc_1)}")
-    print(f"Total features in image 2: {len(desc_2)}")
-    print(f"Good matches found: {len(matched_pairs)}")
-    if len(desc_1) > 0:
-        print(f"Match ratio: {len(matched_pairs) / len(desc_1) * 100:.2f}%")
-    else:
-        print("Match ratio: 0.00%")
-
-    save_img(matched_img, f"matching_{pair_name}.png")
+        matched_img = cv2.drawMatches(
+            img1=img_1,
+            keypoints1=kp_1,
+            img2=img_2,
+            keypoints2=kp_2,
+            matches1to2=matched_pairs,
+            outImg=None,
+            flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
+        )
+        save_img(matched_img, f"matching_{pair_name}.png")
 
     matched_pts_1 = np.array(
         [pts_1[m.queryIdx] for m in matched_pairs], dtype=np.float32
@@ -360,8 +303,8 @@ def ransac_homography(
     return H_best, best_inliers
 
 
-def crop_black_borders(img, threshold=5):
-    
+def crop_black_borders(img, threshold=5, margin=10):
+    """Aggressively crop black borders"""
     if len(img.shape) == 3:
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     else:
@@ -376,7 +319,7 @@ def crop_black_borders(img, threshold=5):
     
     x, y, w, h = cv2.boundingRect(coords)
     
-    margin = 5
+    # Add small margin
     x = max(0, x - margin)
     y = max(0, y - margin)
     w = min(img.shape[1] - x, w + 2*margin)
@@ -384,29 +327,85 @@ def crop_black_borders(img, threshold=5):
     
     cropped = img[y:y+h, x:x+w]
     
+    print(f"      Cropped from {img.shape[1]}x{img.shape[0]} to {cropped.shape[1]}x{cropped.shape[0]}")
+    
     return cropped
 
 
-def create_panorama_reference_frame(images, homographies, reference_idx):
+def stitch_three_images(images, descriptors, anms_points, set_name, group_id):
+    """Stitch exactly 3 images using reference frame approach"""
+    print(f"\n  >>> Stitching Group {group_id} (images {group_id}, {group_id+1}, {group_id+2})")
     
+    # Use middle image as reference
+    reference_idx = 1
+    print(f"      Using image 2 (local) as reference")
+    
+    homographies = [None] * 3
+    homographies[reference_idx] = np.eye(3)
+    
+    # Match other images to reference with RELAXED thresholds
+    for i in [0, 2]:
+        print(f"      Matching image {i+1} (local) with reference")
+        
+        best_H = None
+        best_inliers = None
+        best_match_count = 0
+        
+        # Try multiple thresholds
+        for thresh in [0.7, 0.75, 0.8]:
+            matches, matched_pts_ref, matched_pts_i = get_feature_matching(
+                descriptors[reference_idx],
+                descriptors[i],
+                anms_points[reference_idx],
+                anms_points[i],
+                images[reference_idx],
+                images[i],
+                pair_name=f"{set_name}_group{group_id}_ref2_to_img{i+1}_thresh{thresh}",
+                ratio_threshold=thresh,
+                save_match_img=(thresh == 0.4),  # Only save first attempt
+            )
+            
+            if len(matches) < 8:
+                continue
+
+            H, inliers = ransac_homography(
+                matched_pts_ref, matched_pts_i, tau=4.0, Nmax=3000, inlier_goal=0.4
+            )
+
+            if H is not None and inliers is not None:
+                inlier_count = int(np.sum(inliers))
+                if inlier_count > best_match_count:
+                    best_match_count = inlier_count
+                    best_H = H
+                    best_inliers = inliers
+                    
+                if inlier_count >= 15:  # Good enough
+                    break
+        
+        if best_H is not None and best_match_count >= 8:
+            print(f"      ✓ RANSAC inliers: {best_match_count}")
+            homographies[i] = np.linalg.inv(best_H)
+        else:
+            print(f"      ✗ Failed to match image {i+1}")
+    
+    # Create panorama
     ref_img = images[reference_idx]
     h_ref, w_ref = ref_img.shape[:2]
     
     all_corners = []
-    
     ref_corners = np.float32([[0, 0], [0, h_ref], [w_ref, h_ref], [w_ref, 0]]).reshape(-1, 1, 2)
     all_corners.append(ref_corners)
     
     for i, img in enumerate(images):
         if i == reference_idx:
             continue
+        if homographies[i] is None:
+            continue
             
         h, w = img.shape[:2]
         corners = np.float32([[0, 0], [0, h], [w, h], [w, 0]]).reshape(-1, 1, 2)
-        
-        if homographies[i] is not None:
-            transformed_corners = cv2.perspectiveTransform(corners, homographies[i])
-            all_corners.append(transformed_corners)
+        transformed_corners = cv2.perspectiveTransform(corners, homographies[i])
+        all_corners.append(transformed_corners)
     
     all_corners = np.concatenate(all_corners, axis=0)
     
@@ -427,18 +426,14 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
     for i, img in enumerate(images):
         if i == reference_idx:
             continue
-            
         if homographies[i] is None:
             continue
         
         H_combined = translation @ homographies[i]
-        
         warped = cv2.warpPerspective(img, H_combined, (output_width, output_height))
         
         mask_warped = (warped.sum(axis=2) > 0).astype(np.uint8)
         mask_overlap = mask_ref & mask_warped
-        
-        mask_ref_only = mask_ref & (~mask_warped)
         mask_warped_only = mask_warped & (~mask_ref)
         
         panorama[mask_warped_only > 0] = warped[mask_warped_only > 0]
@@ -458,9 +453,50 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
         
         mask_ref = mask_ref | mask_warped
     
-    panorama = crop_black_borders(panorama, threshold=5)
+    # AGGRESSIVE cropping for group panoramas
+    panorama = crop_black_borders(panorama, threshold=5, margin=10)
+    
+    print(f"      Group {group_id} panorama: {panorama.shape[1]}x{panorama.shape[0]}")
     
     return panorama
+
+
+def extract_features_from_image(img, set_name, img_id, patch_size=41, output_size=8, n_corners=200):
+    """Extract features from a single image with more corners for panoramas"""
+    candidates, corner_img = get_corners_using_shi_tomasi(img.copy())
+    
+    if len(candidates) == 0:
+        return None, None
+    
+    gray_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    
+    candidates_int = np.int32(candidates).reshape(-1, 2)
+    eigen_vals = cv2.cornerMinEigenVal(gray_img, blockSize=3, ksize=3)
+    
+    h, w = eigen_vals.shape
+    mask = (candidates_int[:, 0] < w) & (candidates_int[:, 1] < h)
+    candidates_int = candidates_int[mask]
+    
+    if len(candidates_int) == 0:
+        return None, None
+    
+    strength_score = eigen_vals[candidates_int[:, 1], candidates_int[:, 0]]
+    
+    anms_pts, anms_score = apply_ANMS(
+        candidates=candidates_int.astype(np.float32),
+        strength_score=strength_score.astype(np.float32),
+        n_corners=n_corners,
+        c=1.1,
+    )
+    
+    desc = get_feature_descriptors(
+        gray_img,
+        feature_pts=anms_pts,
+        patch_size=patch_size,
+        output_shape=output_size,
+    )
+    
+    return desc, anms_pts
 
 
 def save_anms_output(img, anms_candidates):
@@ -475,24 +511,12 @@ def save_anms_output(img, anms_candidates):
 
 
 def main():
-    # Add any Command Line arguments here
-    # Parser = argparse.ArgumentParser()
-    # Parser.add_argument('--NumFeatures', default=100, help='Number of best features to extract from each image, Default:100')
-
-    # Args = Parser.parse_args()
-    # NumFeatures = Args.NumFeatures
-
     DIR_PATH = "Data/Train/Set1"
     PATCH_SIZE = 41
     OUTPUT_SIZE = 8
-
-    ALL_DESCRIPTORS = []
-    ALL_ANMS_POINTS = []
     BLOCK_SIZE = 3
     APERTURE_SIZE = 3
-    N_CORNERS = 100 #2000
-
-    ALL_SETS_FEATURES = {}
+    N_CORNERS = 100
 
     train_root = Path("Data/Train")
     set_folders = sorted(
@@ -505,13 +529,9 @@ def main():
         print(f"{'='*70}\n")
 
         DIR_PATH = str(set_dir)
-
         ALL_DESCRIPTORS = []
         ALL_ANMS_POINTS = []
 
-        """
-        Read a set of images for Panorama stitching
-        """
         img_files, img_files_gray = read_imgs(DIR_PATH)
 
         if len(img_files) < 2:
@@ -519,14 +539,11 @@ def main():
             continue
 
         print(f"Found {len(img_files)} images in {set_dir.name}")
-
+        
+        # Extract features from all images first
         for i in range(len(img_files)):
             print(f"\n--- Processing Image {i+1}/{len(img_files)} ---")
 
-            """
-            Corner Detection
-            Save Corner detection output as corners.png
-            """
             candidates, img = get_corners_using_shi_tomasi(img=img_files[i].copy())
 
             if len(candidates) == 0:
@@ -535,10 +552,6 @@ def main():
 
             save_img(img, img_name=f"{set_dir.name}_corner_img{i+1}.png")
 
-            """
-            Perform ANMS: Adaptive Non-Maximal Suppression
-            Save ANMS output as anms.png
-            """
             candidates_int = np.int32(candidates).reshape(-1, 2)
             eigen_vals = cv2.cornerMinEigenVal(
                 np.float32(img_files_gray[i]), blockSize=BLOCK_SIZE, ksize=APERTURE_SIZE
@@ -566,11 +579,6 @@ def main():
             anms_img = save_anms_output(img_files[i].copy(), anms_pts)
             save_img(img=anms_img, img_name=f"{set_dir.name}_anms_img{i+1}.png")
 
-            """
-            Feature Descriptors
-            Save Feature Descriptor output as FD.png
-            """
-
             desc = get_feature_descriptors(
                 img_files_gray[i],
                 feature_pts=anms_pts,
@@ -589,105 +597,306 @@ def main():
             continue
 
         print(f"\n{'='*70}")
-        print(f"Starting Panorama Stitching for {set_dir.name}")
+        print(f"HIERARCHICAL STITCHING WITH OVERLAPPING GROUPS")
         print(f"{'='*70}\n")
 
-        """
-        Feature Matching
-        Save Feature Matching output as matching.png
-        """
-        
-        reference_idx = len(img_files) // 2
-        print(f"Using image {reference_idx + 1} as reference (middle image)")
-        
-        homographies = [None] * len(img_files)
-        homographies[reference_idx] = np.eye(3)
-        
-        for i in range(len(img_files)):
-            if i == reference_idx:
-                continue
+        # HIERARCHICAL STITCHING
+        if len(img_files) <= 3:
+            # Small set: use standard reference frame approach
+            print("Using standard reference frame approach (≤3 images)")
+            
+            reference_idx = len(img_files) // 2
+            print(f"Using image {reference_idx + 1} as reference")
+            
+            homographies = [None] * len(img_files)
+            homographies[reference_idx] = np.eye(3)
+            
+            for i in range(len(img_files)):
+                if i == reference_idx:
+                    continue
+                    
+                print(f"\nMatching Image {i+1} with reference")
                 
-            print(f"\n--- Matching Image {i+1} with reference Image {reference_idx+1} ---")
+                matches, matched_pts_ref, matched_pts_i = get_feature_matching(
+                    ALL_DESCRIPTORS[reference_idx],
+                    ALL_DESCRIPTORS[i],
+                    ALL_ANMS_POINTS[reference_idx],
+                    ALL_ANMS_POINTS[i],
+                    img_files[reference_idx],
+                    img_files[i],
+                    pair_name=f"{set_dir.name}_ref{reference_idx+1}_to_Img{i+1}",
+                    ratio_threshold=0.6,
+                )
+                
+                if len(matches) < 10:
+                    print(f"Not enough matches for image {i+1}")
+                    continue
+
+                H, inliers = ransac_homography(
+                    matched_pts_ref, matched_pts_i, tau=5.0, Nmax=3000, inlier_goal=0.85
+                )
+
+                if H is None or inliers is None:
+                    print(f"RANSAC failed for Img{i+1}")
+                    continue
+
+                inlier_count = int(np.sum(inliers))
+                print(f"RANSAC inliers: {inlier_count}/{len(matches)}")
+
+                if inlier_count < 10:
+                    print(f"RANSAC inliers too low for Img{i+1}: {inlier_count}")
+                    continue
+                
+                homographies[i] = np.linalg.inv(H)
+                
+                inlier_matches = [m for k, m in enumerate(matches) if inliers[k]]
+                kp_ref = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in ALL_ANMS_POINTS[reference_idx]]
+                kp_i = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in ALL_ANMS_POINTS[i]]
+
+                inlier_img = cv2.drawMatches(
+                    img1=img_files[reference_idx],
+                    keypoints1=kp_ref,
+                    img2=img_files[i],
+                    keypoints2=kp_i,
+                    matches1to2=inlier_matches,
+                    outImg=None,
+                    flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
+                )
+                save_img(inlier_img, f"{set_dir.name}_ransac_inliers_ref{reference_idx+1}_to_Img{i+1}.png")
+
+            # Create final panorama
+            ref_img = img_files[reference_idx]
+            h_ref, w_ref = ref_img.shape[:2]
             
-            matches, matched_pts_ref, matched_pts_i = get_feature_matching(
-                ALL_DESCRIPTORS[reference_idx],
-                ALL_DESCRIPTORS[i],
-                ALL_ANMS_POINTS[reference_idx],
-                ALL_ANMS_POINTS[i],
-                img_files[reference_idx],
-                img_files[i],
-                pair_name=f"{set_dir.name}_ref{reference_idx+1}_to_Img{i+1}",
-                ratio_threshold=0.7,
-            )
+            all_corners = []
+            ref_corners = np.float32([[0, 0], [0, h_ref], [w_ref, h_ref], [w_ref, 0]]).reshape(-1, 1, 2)
+            all_corners.append(ref_corners)
             
-            if len(matches) < 10:
-                print(f"Not enough matches for image {i+1}, skipping...")
-                continue
-
-            """
-            Refine: RANSAC, Estimate Homography
-            """
-            H, inliers = ransac_homography(
-                matched_pts_ref, matched_pts_i, tau=5.0, Nmax=3000, inlier_goal=0.85
-            )
-
-            if H is None or inliers is None:
-                print(f"RANSAC failed for Img{i+1}")
-                continue
-
-            inlier_count = int(np.sum(inliers))
-            print(f"RANSAC inliers: {inlier_count}/{len(matches)}")
-
-            if inlier_count < 10:
-                print(f"RANSAC inliers too low for Img{i+1}: {inlier_count}")
-                continue
+            for i, img in enumerate(img_files):
+                if i == reference_idx or homographies[i] is None:
+                    continue
+                    
+                h, w = img.shape[:2]
+                corners = np.float32([[0, 0], [0, h], [w, h], [w, 0]]).reshape(-1, 1, 2)
+                transformed_corners = cv2.perspectiveTransform(corners, homographies[i])
+                all_corners.append(transformed_corners)
             
-            homographies[i] = np.linalg.inv(H)
+            all_corners = np.concatenate(all_corners, axis=0)
+            [x_min, y_min] = np.int32(all_corners.min(axis=0).ravel() - 0.5)
+            [x_max, y_max] = np.int32(all_corners.max(axis=0).ravel() + 0.5)
             
-            inlier_matches = [m for k, m in enumerate(matches) if inliers[k]]
-
-            kp_ref = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in ALL_ANMS_POINTS[reference_idx]]
-            kp_i = [
-                cv2.KeyPoint(float(p[0]), float(p[1]), 1)
-                for p in ALL_ANMS_POINTS[i]
-            ]
-
-            inlier_img = cv2.drawMatches(
-                img1=img_files[reference_idx],
-                keypoints1=kp_ref,
-                img2=img_files[i],
-                keypoints2=kp_i,
-                matches1to2=inlier_matches,
-                outImg=None,
-                flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
-            )
-
-            save_img(
-                inlier_img, f"{set_dir.name}_ransac_inliers_ref{reference_idx+1}_to_Img{i+1}.png"
-            )
-
-        """
-        Image Warping + Blending
-        Save Panorama output as mypano.png
-        """
-        valid_homographies = sum(1 for h in homographies if h is not None)
-        print(f"\nValid homographies computed: {valid_homographies}/{len(img_files)}")
-        
-        if valid_homographies < 2:
-            print("Not enough valid homographies for panorama creation")
-            continue
-        
-        print("\nCreating final panorama...")
-        panorama = create_panorama_reference_frame(img_files, homographies, reference_idx)
+            translation = np.array([[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], dtype=np.float64)
+            output_width = x_max - x_min
+            output_height = y_max - y_min
+            
+            panorama = np.zeros((output_height, output_width, 3), dtype=np.uint8)
+            ref_warped = cv2.warpPerspective(ref_img, translation, (output_width, output_height))
+            mask_ref = (ref_warped.sum(axis=2) > 0).astype(np.uint8)
+            panorama = ref_warped.copy()
+            
+            for i, img in enumerate(img_files):
+                if i == reference_idx or homographies[i] is None:
+                    continue
+                
+                H_combined = translation @ homographies[i]
+                warped = cv2.warpPerspective(img, H_combined, (output_width, output_height))
+                
+                mask_warped = (warped.sum(axis=2) > 0).astype(np.uint8)
+                mask_overlap = mask_ref & mask_warped
+                mask_warped_only = mask_warped & (~mask_ref)
+                
+                panorama[mask_warped_only > 0] = warped[mask_warped_only > 0]
+                
+                if np.any(mask_overlap):
+                    mask_ref_dist = cv2.distanceTransform((mask_ref * 255).astype(np.uint8), cv2.DIST_L2, 5)
+                    mask_warped_dist = cv2.distanceTransform((mask_warped * 255).astype(np.uint8), cv2.DIST_L2, 5)
+                    
+                    total_dist = mask_ref_dist + mask_warped_dist + 1e-7
+                    weight_ref = (mask_ref_dist / total_dist)[:, :, np.newaxis]
+                    weight_warped = (mask_warped_dist / total_dist)[:, :, np.newaxis]
+                    
+                    blended = (weight_ref * panorama.astype(np.float32) + 
+                              weight_warped * warped.astype(np.float32))
+                    
+                    panorama[mask_overlap > 0] = blended[mask_overlap > 0].astype(np.uint8)
+                
+                mask_ref = mask_ref | mask_warped
+            
+            panorama = crop_black_borders(panorama, threshold=5, margin=10)
+            
+        else:
+            # Large set: OVERLAPPING hierarchical stitching
+            print(f"Using OVERLAPPING hierarchical approach")
+            
+            # Create overlapping groups: [0,1,2], [2,3,4], [4,5,6], [6,7,...]
+            n_images = len(img_files)
+            groups = []
+            
+            starts = list(range(0, n_images - 2, 2))
+            if len(starts) == 0:
+                starts = [0]
+            if starts[-1] != n_images - 3:
+                starts.append(n_images - 3)
+            
+            group_id = 1
+            for s in starts:
+                end_idx = s + 3
+                
+                group_images = img_files[s:end_idx]
+                group_descriptors = ALL_DESCRIPTORS[s:end_idx]
+                group_anms = ALL_ANMS_POINTS[s:end_idx]
+                
+                groups.append((group_images, group_descriptors, group_anms))
+                
+                print(f"  Group {group_id}: images {s+1}, {s+2}, {s+3}")
+                
+                group_id += 1
+            
+            print(f"\nCreated {len(groups)} OVERLAPPING groups\n")
+            
+            # Stitch each group
+            group_panoramas = []
+            for gid, (group_imgs, group_descs, group_anms) in enumerate(groups):
+                pano = stitch_three_images(group_imgs, group_descs, group_anms, set_dir.name, gid + 1)
+                group_panoramas.append(pano)
+                save_img(pano, f"{set_dir.name}_group{gid+1}_panorama.png")
+            
+            print(f"\n  >>> Level 2: Stitching {len(group_panoramas)} group panoramas")
+            
+            # Extract features from group panoramas
+            group_pano_descs = []
+            group_pano_anms = []
+            
+            for gid, pano in enumerate(group_panoramas):
+                print(f"      Extracting features from group {gid+1}")
+                desc, anms = extract_features_from_image(pano, set_dir.name, f"group{gid+1}", n_corners=200)
+                if desc is not None and anms is not None:
+                    group_pano_descs.append(desc)
+                    group_pano_anms.append(anms)
+                    print(f"        {len(anms)} features extracted")
+            
+            if len(group_pano_descs) < 2:
+                print("      ERROR: Not enough features")
+                panorama = group_panoramas[len(group_panoramas) // 2]
+            else:
+                # Use middle group as reference
+                ref_idx = len(group_panoramas) // 2
+                print(f"\n      Using group {ref_idx+1} as reference")
+                
+                homographies = [None] * len(group_panoramas)
+                homographies[ref_idx] = np.eye(3)
+                
+                for i in range(len(group_panoramas)):
+                    if i == ref_idx:
+                        continue
+                    
+                    print(f"\n      Matching group {i+1} → reference")
+                    
+                    best_H = None
+                    best_count = 0
+                    
+                    for ratio_thresh in [0.7, 0.75, 0.8]:
+                        matches, matched_pts_ref, matched_pts_i = get_feature_matching(
+                            group_pano_descs[ref_idx],
+                            group_pano_descs[i],
+                            group_pano_anms[ref_idx],
+                            group_pano_anms[i],
+                            group_panoramas[ref_idx],
+                            group_panoramas[i],
+                            pair_name=f"{set_dir.name}_level2_g{ref_idx+1}_to_g{i+1}_t{ratio_thresh}",
+                            ratio_threshold=ratio_thresh,
+                            save_match_img=False,
+                        )
+                        
+                        if len(matches) < 15:
+                            continue
+                        
+                        H, inliers = ransac_homography(
+                            matched_pts_ref, matched_pts_i, tau=8.0, Nmax=5000, inlier_goal=0.70
+                        )
+                        
+                        if H is not None and inliers is not None:
+                            inlier_count = int(np.sum(inliers))
+                            
+                            if inlier_count > best_count:
+                                best_count = inlier_count
+                                best_H = H
+                                
+                            if inlier_count >= 20:
+                                break
+                    
+                    if best_H is not None and best_count >= 10:
+                        print(f"      ✓ {best_count} inliers")
+                        homographies[i] = np.linalg.inv(best_H)
+                    else:
+                        print(f"      ✗ Failed")
+                
+                # Create final panorama
+                ref_pano = group_panoramas[ref_idx]
+                h_ref, w_ref = ref_pano.shape[:2]
+                
+                all_corners = []
+                ref_corners = np.float32([[0, 0], [0, h_ref], [w_ref, h_ref], [w_ref, 0]]).reshape(-1, 1, 2)
+                all_corners.append(ref_corners)
+                
+                for i, pano in enumerate(group_panoramas):
+                    if i == ref_idx or homographies[i] is None:
+                        continue
+                        
+                    h, w = pano.shape[:2]
+                    corners = np.float32([[0, 0], [0, h], [w, h], [w, 0]]).reshape(-1, 1, 2)
+                    transformed_corners = cv2.perspectiveTransform(corners, homographies[i])
+                    all_corners.append(transformed_corners)
+                
+                all_corners = np.concatenate(all_corners, axis=0)
+                [x_min, y_min] = np.int32(all_corners.min(axis=0).ravel() - 0.5)
+                [x_max, y_max] = np.int32(all_corners.max(axis=0).ravel() + 0.5)
+                
+                translation = np.array([[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], dtype=np.float64)
+                output_width = x_max - x_min
+                output_height = y_max - y_min
+                
+                print(f"\n      Canvas size: {output_width}x{output_height}")
+                
+                panorama = np.zeros((output_height, output_width, 3), dtype=np.uint8)
+                ref_warped = cv2.warpPerspective(ref_pano, translation, (output_width, output_height))
+                mask_ref = (ref_warped.sum(axis=2) > 0).astype(np.uint8)
+                panorama = ref_warped.copy()
+                
+                for i, pano in enumerate(group_panoramas):
+                    if i == ref_idx or homographies[i] is None:
+                        continue
+                    
+                    H_combined = translation @ homographies[i]
+                    warped = cv2.warpPerspective(pano, H_combined, (output_width, output_height))
+                    
+                    mask_warped = (warped.sum(axis=2) > 0).astype(np.uint8)
+                    mask_overlap = mask_ref & mask_warped
+                    mask_warped_only = mask_warped & (~mask_ref)
+                    
+                    panorama[mask_warped_only > 0] = warped[mask_warped_only > 0]
+                    
+                    if np.any(mask_overlap):
+                        mask_ref_dist = cv2.distanceTransform((mask_ref * 255).astype(np.uint8), cv2.DIST_L2, 5)
+                        mask_warped_dist = cv2.distanceTransform((mask_warped * 255).astype(np.uint8), cv2.DIST_L2, 5)
+                        
+                        total_dist = mask_ref_dist + mask_warped_dist + 1e-7
+                        weight_ref = (mask_ref_dist / total_dist)[:, :, np.newaxis]
+                        weight_warped = (mask_warped_dist / total_dist)[:, :, np.newaxis]
+                        
+                        blended = (weight_ref * panorama.astype(np.float32) + 
+                                  weight_warped * warped.astype(np.float32))
+                        
+                        panorama[mask_overlap > 0] = blended[mask_overlap > 0].astype(np.uint8)
+                    
+                    mask_ref = mask_ref | mask_warped
+                
+                print(f"      Before final crop: {panorama.shape[1]}x{panorama.shape[0]}")
+                panorama = crop_black_borders(panorama, threshold=5, margin=10)
 
         save_img(panorama, f"mypano_{set_dir.name}.png")
-        print(f"\nFinal panorama saved: mypano_{set_dir.name}.png")
-        print(f"Final panorama size: {panorama.shape[1]}x{panorama.shape[0]}")
-
-        ALL_SETS_FEATURES[set_dir.name] = {
-            "descriptors": ALL_DESCRIPTORS,
-            "anms_points": ALL_ANMS_POINTS,
-        }
+        print(f"\n✓ Final panorama saved: mypano_{set_dir.name}.png")
+        print(f"✓ Final panorama size: {panorama.shape[1]}x{panorama.shape[0]}")
 
 
 if __name__ == "__main__":
