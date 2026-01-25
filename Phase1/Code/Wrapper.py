@@ -156,28 +156,37 @@ def get_feature_matching(
     desc_1, desc_2, pts_1, pts_2, img_1, img_2, ratio_threshold=0.7, pair_name="", save_match_img=True
 ):
 
-    desc_1_reshaped = desc_1.reshape(desc_1.shape[0], -1)
-    desc_2_reshaped = desc_2.reshape(desc_2.shape[0], -1)
+    desc_1_reshaped = desc_1.reshape(desc_1.shape[0], -1).astype(np.float32)
+    desc_2_reshaped = desc_2.reshape(desc_2.shape[0], -1).astype(np.float32)
 
     matched_pairs = []
 
-    for i in range(len(desc_1_reshaped)):
-        diff = desc_1_reshaped[i] - desc_2_reshaped
-        ssd = np.sum(diff**2, axis=1)
+    if desc_1_reshaped.shape[0] == 0 or desc_2_reshaped.shape[0] == 0:
+        print(f"    Matches found: 0")
+        return [], np.zeros((0, 2), dtype=np.float32), np.zeros((0, 2), dtype=np.float32)
 
-        sorted_indices = np.argsort(ssd)
-        if sorted_indices.shape[0] < 2:
+    ssd_matrix = np.sum((desc_1_reshaped[:, None, :] - desc_2_reshaped[None, :, :]) ** 2, axis=2)
+
+    best_j_for_i = np.argmin(ssd_matrix, axis=1)
+    best_i_for_j = np.argmin(ssd_matrix, axis=0)
+
+    for i in range(ssd_matrix.shape[0]):
+        ssd_row = ssd_matrix[i]
+        if ssd_row.shape[0] < 2:
             continue
-        best_idx = sorted_indices[0]
-        second_best_idx = sorted_indices[1]
 
-        best_ssd = ssd[best_idx]
-        second_best_ssd = ssd[second_best_idx]
+        sorted_indices = np.argsort(ssd_row)
+        best_idx = int(sorted_indices[0])
+        second_best_idx = int(sorted_indices[1])
+
+        best_ssd = float(ssd_row[best_idx])
+        second_best_ssd = float(ssd_row[second_best_idx])
 
         if best_ssd < ratio_threshold * second_best_ssd:
-            matched_pairs.append(
-                cv2.DMatch(_queryIdx=i, _trainIdx=best_idx, _distance=best_ssd)
-            )
+            if int(best_j_for_i[i]) == best_idx and int(best_i_for_j[best_idx]) == i:
+                matched_pairs.append(
+                    cv2.DMatch(_queryIdx=i, _trainIdx=best_idx, _distance=best_ssd)
+                )
 
     print(f"    Matches found: {len(matched_pairs)}")
 
@@ -352,7 +361,7 @@ def stitch_three_images(images, descriptors, anms_points, set_name, group_id):
         best_match_count = 0
         
         # Try multiple thresholds
-        for thresh in [0.7, 0.75, 0.8]:
+        for thresh in [0.6, 0.65, 0.7]:
             matches, matched_pts_ref, matched_pts_i = get_feature_matching(
                 descriptors[reference_idx],
                 descriptors[i],
@@ -362,14 +371,14 @@ def stitch_three_images(images, descriptors, anms_points, set_name, group_id):
                 images[i],
                 pair_name=f"{set_name}_group{group_id}_ref2_to_img{i+1}_thresh{thresh}",
                 ratio_threshold=thresh,
-                save_match_img=(thresh == 0.4),  # Only save first attempt
+                save_match_img=(thresh == 0.6),
             )
             
-            if len(matches) < 8:
+            if len(matches) < 20:
                 continue
 
             H, inliers = ransac_homography(
-                matched_pts_ref, matched_pts_i, tau=4.0, Nmax=3000, inlier_goal=0.4
+                matched_pts_ref, matched_pts_i, tau=3.0, Nmax=5000, inlier_goal=0.85
             )
 
             if H is not None and inliers is not None:
@@ -379,10 +388,10 @@ def stitch_three_images(images, descriptors, anms_points, set_name, group_id):
                     best_H = H
                     best_inliers = inliers
                     
-                if inlier_count >= 15:  # Good enough
+                if inlier_count >= 30:
                     break
         
-        if best_H is not None and best_match_count >= 8:
+        if best_H is not None and best_match_count >= 20:
             print(f"      ✓ RANSAC inliers: {best_match_count}")
             homographies[i] = np.linalg.inv(best_H)
         else:
@@ -516,7 +525,7 @@ def main():
     OUTPUT_SIZE = 8
     BLOCK_SIZE = 3
     APERTURE_SIZE = 3
-    N_CORNERS = 100
+    N_CORNERS = 150
 
     train_root = Path("Data/Train")
     set_folders = sorted(
@@ -625,15 +634,15 @@ def main():
                     img_files[reference_idx],
                     img_files[i],
                     pair_name=f"{set_dir.name}_ref{reference_idx+1}_to_Img{i+1}",
-                    ratio_threshold=0.6,
+                    ratio_threshold=0.55,
                 )
                 
-                if len(matches) < 10:
+                if len(matches) < 20:
                     print(f"Not enough matches for image {i+1}")
                     continue
 
                 H, inliers = ransac_homography(
-                    matched_pts_ref, matched_pts_i, tau=5.0, Nmax=3000, inlier_goal=0.85
+                    matched_pts_ref, matched_pts_i, tau=3.0, Nmax=6000, inlier_goal=0.90
                 )
 
                 if H is None or inliers is None:
@@ -643,7 +652,7 @@ def main():
                 inlier_count = int(np.sum(inliers))
                 print(f"RANSAC inliers: {inlier_count}/{len(matches)}")
 
-                if inlier_count < 10:
+                if inlier_count < 20:
                     print(f"RANSAC inliers too low for Img{i+1}: {inlier_count}")
                     continue
                 
@@ -769,7 +778,7 @@ def main():
             
             for gid, pano in enumerate(group_panoramas):
                 print(f"      Extracting features from group {gid+1}")
-                desc, anms = extract_features_from_image(pano, set_dir.name, f"group{gid+1}", n_corners=200)
+                desc, anms = extract_features_from_image(pano, set_dir.name, f"group{gid+1}", n_corners=250)
                 if desc is not None and anms is not None:
                     group_pano_descs.append(desc)
                     group_pano_anms.append(anms)
@@ -795,7 +804,7 @@ def main():
                     best_H = None
                     best_count = 0
                     
-                    for ratio_thresh in [0.7, 0.75, 0.8]:
+                    for ratio_thresh in [0.6, 0.65, 0.7]:
                         matches, matched_pts_ref, matched_pts_i = get_feature_matching(
                             group_pano_descs[ref_idx],
                             group_pano_descs[i],
@@ -808,11 +817,11 @@ def main():
                             save_match_img=False,
                         )
                         
-                        if len(matches) < 15:
+                        if len(matches) < 30:
                             continue
                         
                         H, inliers = ransac_homography(
-                            matched_pts_ref, matched_pts_i, tau=8.0, Nmax=5000, inlier_goal=0.70
+                            matched_pts_ref, matched_pts_i, tau=6.0, Nmax=8000, inlier_goal=0.75
                         )
                         
                         if H is not None and inliers is not None:
@@ -822,10 +831,10 @@ def main():
                                 best_count = inlier_count
                                 best_H = H
                                 
-                            if inlier_count >= 20:
+                            if inlier_count >= 40:
                                 break
                     
-                    if best_H is not None and best_count >= 10:
+                    if best_H is not None and best_count >= 30:
                         print(f"      ✓ {best_count} inliers")
                         homographies[i] = np.linalg.inv(best_H)
                     else:
