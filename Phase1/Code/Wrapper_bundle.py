@@ -134,6 +134,46 @@ def cylindrical_warp(img, f):
     return warped, mask
 
 
+def distance_blend(panorama, warped, mask_pano, mask_warped):
+    """
+    Blends warped image into panorama using distance transform feathering.
+    """
+    # Identify overlapping region
+    mask_overlap = (mask_pano > 0) & (mask_warped > 0)
+
+    # 1. Handle non-overlapping new regions (simple copy)
+    mask_new_only = (mask_warped > 0) & (mask_pano == 0)
+    panorama[mask_new_only] = warped[mask_new_only]
+
+    # 2. Handle overlapping regions with feathering
+    if np.any(mask_overlap):
+        # Calculate distance from black borders for both masks
+        dist_pano = cv2.distanceTransform(mask_pano, cv2.DIST_L2, 3)
+        dist_warped = cv2.distanceTransform(mask_warped, cv2.DIST_L2, 3)
+
+        # Calculate weights based on distance
+        # The center of an image gets weight 1.0, the edge gets 0.0
+        sum_dist = dist_pano + dist_warped + 1e-7
+        weight_pano = dist_pano / sum_dist
+        weight_warped = dist_warped / sum_dist
+
+        # Expand dimensions for BGR multiplication
+        weight_pano = weight_pano[:, :, np.newaxis]
+        weight_warped = weight_warped[:, :, np.newaxis]
+
+        # Linear blend
+        blended = weight_pano * panorama.astype(
+            np.float32
+        ) + weight_warped * warped.astype(np.float32)
+
+        # Apply only to the overlap
+        panorama[mask_overlap] = blended[mask_overlap].astype(np.uint8)
+
+    # Update global mask
+    mask_pano[mask_warped > 0] = 255
+    return panorama, mask_pano
+
+
 def multi_band_blend(img1, img2, mask):
     levels = 5
     # Normalize to 0-1 range to prevent numerical overflow/clipping
@@ -189,9 +229,14 @@ def poisson_blend(panorama, warped_img, mask_warped):
     # 2. Perform the clone (NORMAL_CLONE or MIXED_CLONE)
     try:
         # Note: panorama must be already populated with previous images
+        # panorama = cv2.seamlessClone(
+        #     warped_img, panorama, mask_warped, center, cv2.NORMAL_CLONE
+        # )
+
         panorama = cv2.seamlessClone(
-            warped_img, panorama, mask_warped, center, cv2.NORMAL_CLONE
+            warped_img, panorama, mask_warped, center, cv2.MIXED_CLONE
         )
+
     except Exception as e:
         print(f"Blending failed: {e}")
 
@@ -555,8 +600,8 @@ def crop_black_borders(img):
     x, y, w, h = cv2.boundingRect(c)
 
     # Crop with a small 2-pixel inward margin to ensure total removal of black pixels
-    # return img[y + 2 : y + h - 2, x + 2 : x + w - 2]
-    return img[y : y + h, x : x + w]
+    return img[y + 2 : y + h - 2, x + 2 : x + w - 2]
+    # return img[y : y + h, x : x + w]
 
 
 def create_panorama_reference_frame(images, homographies, reference_idx):
@@ -586,6 +631,31 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
         ref_img, translation @ homographies[reference_idx], (out_w, out_h)
     )
 
+    ####################
+    ## Distance blend ##
+    ####################
+
+    # Initialize Panorama and a "Global Mask" to track filled areas
+    panorama = np.zeros((out_h, out_w, 3), dtype=np.uint8)
+    pano_mask = np.zeros((out_h, out_w), dtype=np.uint8)
+
+    # Place the reference image first
+    ref_warped = cv2.warpPerspective(
+        images[reference_idx], translation @ homographies[reference_idx], (out_w, out_h)
+    )
+
+    # Create mask for reference image
+    gray_ref = cv2.cvtColor(ref_warped, cv2.COLOR_BGR2GRAY)
+    _, ref_mask = cv2.threshold(gray_ref, 1, 255, cv2.THRESH_BINARY)
+
+    # Set base
+    panorama[ref_mask > 0] = ref_warped[ref_mask > 0]
+    pano_mask[ref_mask > 0] = 255
+
+    ####################
+    ## Distance blend ##
+    ####################
+
     # Iterate through images and blend them one by one
     for i in range(len(images)):
         if i == reference_idx or homographies[i] is None:
@@ -600,7 +670,11 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
         _, binary_mask = cv2.threshold(gray_warped, 1, 255, cv2.THRESH_BINARY)
 
         # # Use the soft mask for blending
-        panorama = multi_band_blend(panorama, warped, binary_mask)
+        # panorama = multi_band_blend(panorama, warped, binary_mask)
+        # panorama = poisson_blend(panorama, warped, binary_mask)
+
+        # Use distance blending instead of Poisson
+        panorama, pano_mask = distance_blend(panorama, warped, pano_mask, binary_mask)
 
     return crop_black_borders(panorama)
 
@@ -637,8 +711,8 @@ def main():
 
         # focal_length = img_files[0].shape[1] * 0.8
         # focal_length = img_files[0].shape[1] * 1.1
-        focal_length = img_files[0].shape[1] * 1.2
-        # focal_length = img_files[0].shape[1] * 1.5
+        # focal_length = img_files[0].shape[1] * 1.2
+        focal_length = img_files[0].shape[1] * 1.5
 
         # Step 0: Pre-warp to cylinder
         cyl_images = []
