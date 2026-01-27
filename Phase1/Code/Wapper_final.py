@@ -35,8 +35,13 @@ def setup_output_directory(base_dir="OutputImages"):
 
 
 def save_output_image(img, filename, subdir, output_base):
-    """
-    Save image to specific subdirectory within output folder
+    """Writes an image to a specific subdirectory within the output structure.
+
+    Args:
+        img (numpy.ndarray): The image array to save.
+        filename (str): Name of the file including extension.
+        subdir (str): The specific category folder (e.g., 'corners', 'matching').
+        output_base (Path): The root Path object returned by setup_output_directory.
     """
     output_path = output_base / subdir / filename
     cv2.imwrite(str(output_path), img)
@@ -44,8 +49,16 @@ def save_output_image(img, filename, subdir, output_base):
 
 
 def cylindrical_warp(img, f):
-    """
-    f: Focal length in pixels. Start with img.shape[1] * 0.8
+    """Projects a planar image onto a cylindrical surface to reduce radial distortion in panoramas.
+
+    Args:
+        img (numpy.ndarray): Input BGR or Grayscale image.
+        f (float): Focal length in pixels. Recommended: img.shape[1] * 0.8.
+
+    Returns:
+        tuple: (warped_image, mask)
+            warped_image (numpy.ndarray): The transformed image.
+            mask (numpy.ndarray): Binary mask indicating valid pixels in the warped space.
     """
     h, w = img.shape[:2]
     ti, tj = np.meshgrid(np.arange(w), np.arange(h))
@@ -60,7 +73,9 @@ def cylindrical_warp(img, f):
     u = f * (X / Z) + w / 2
     v = f * (Y / Z) + h / 2
 
-    warped = cv2.remap(img, u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR)
+    warped = cv2.remap(
+        img, u.astype(np.float32), v.astype(np.float32), cv2.INTER_LINEAR
+    )
 
     mask = np.zeros((h, w), dtype=np.uint8)
     mask[(u >= 0) & (u < w) & (v >= 0) & (v < h)] = 255
@@ -69,8 +84,19 @@ def cylindrical_warp(img, f):
 
 
 def distance_blend(panorama, warped, mask_pano, mask_warped):
-    """
-    Blends warped image into panorama using distance transform feathering.
+    """Blends a new warped image into an existing panorama using distance transform feathering.
+
+    This method calculates weights based on the distance from the nearest edge to minimize
+    visible seams in the overlap region.
+
+    Args:
+        panorama (numpy.ndarray): The accumulating canvas.
+        warped (numpy.ndarray): The new image to be added.
+        mask_pano (numpy.ndarray): Binary mask of the current panorama content.
+        mask_warped (numpy.ndarray): Binary mask of the warped image content.
+
+    Returns:
+        tuple: (updated_panorama, updated_mask)
     """
     mask_overlap = (mask_pano > 0) & (mask_warped > 0)
 
@@ -88,9 +114,9 @@ def distance_blend(panorama, warped, mask_pano, mask_warped):
         weight_pano = weight_pano[:, :, np.newaxis]
         weight_warped = weight_warped[:, :, np.newaxis]
 
-        blended = weight_pano * panorama.astype(np.float32) + weight_warped * warped.astype(
+        blended = weight_pano * panorama.astype(
             np.float32
-        )
+        ) + weight_warped * warped.astype(np.float32)
 
         panorama[mask_overlap] = blended[mask_overlap].astype(np.uint8)
 
@@ -99,6 +125,16 @@ def distance_blend(panorama, warped, mask_pano, mask_warped):
 
 
 def read_imgs(DIR_PATH):
+    """Loads all JPEG images from a directory and converts them to grayscale for processing.
+
+    Args:
+        DIR_PATH (str): Path to the folder containing image files.
+
+    Returns:
+        tuple: (color_images, gray_images_32f)
+            color_images (list): List of original BGR numpy arrays.
+            gray_images_32f (list): List of grayscale images in float32 format.
+    """
     img_files_gray = []
     img_files = []
     dir_path = Path(DIR_PATH)
@@ -127,6 +163,17 @@ def read_imgs(DIR_PATH):
 
 
 def get_corners_using_shi_tomasi(img, return_visualization=False):
+    """Identifies robust corner features using the Shi-Tomasi (Good Features to Track) method.
+
+    Args:
+        img (numpy.ndarray): Input BGR image.
+        return_visualization (bool): If True, returns an image with corners drawn.
+
+    Returns:
+        tuple: (candidates, visualization_img)
+            candidates (numpy.ndarray): Nx2 array of (x, y) coordinates.
+            visualization_img (numpy.ndarray): Image for debugging/output.
+    """
     gray_img = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     num_corners = 150
     quality_val = 0.01
@@ -160,6 +207,17 @@ def get_corners_using_shi_tomasi(img, return_visualization=False):
 
 
 def apply_ANMS(candidates, strength_score, n_corners, c=1.1):
+    """Performs Adaptive Non-Maximal Suppression to ensure an even spatial distribution of features.
+
+    Args:
+        candidates (numpy.ndarray): Nx2 array of corner coordinates.
+        strength_score (numpy.ndarray): Corner response/eigenvalues for each candidate.
+        n_corners (int): The target number of features to retain.
+        c (float): Suppression constant (standard is 1.1).
+
+    Returns:
+        tuple: (selected_coordinates, selected_scores)
+    """
     candidates = np.asanyarray(candidates, dtype=np.float32)
     strength_score = np.asanyarray(strength_score).reshape(-1)
 
@@ -201,6 +259,17 @@ def visualize_anms(img, anms_points):
 
 
 def get_feature_descriptors(gray_img, feature_pts, patch_size, output_shape):
+    """Extracts normalized 8x8 patches (blurred and subsampled) from feature locations.
+
+    Args:
+        gray_img (numpy.ndarray): Grayscale source image.
+        feature_pts (numpy.ndarray): Coordinates of features.
+        patch_size (int): Size of the square neighborhood to sample (e.g., 40).
+        output_shape (int): The final dimension of the square descriptor (e.g., 8).
+
+    Returns:
+        numpy.ndarray: Array of flattened, zero-mean, unit-variance vectors.
+    """
     half_patch = patch_size // 2
 
     padding = cv2.copyMakeBorder(
@@ -233,6 +302,15 @@ def get_feature_descriptors(gray_img, feature_pts, patch_size, output_shape):
 
 
 def visualize_descriptors_2d(desc):
+    """Converts feature descriptors into a normalized 2D grayscale image for visualization.
+
+    Args:
+        desc (numpy.ndarray): Feature descriptors array.
+
+    Returns:
+        numpy.ndarray: A uint8 grayscale image representing the descriptors,
+            normalized to the 0-255 range.
+    """
     if desc is None or len(desc) == 0:
         return np.zeros((64, 64), dtype=npuint8)
 
@@ -247,6 +325,17 @@ def visualize_descriptors_2d(desc):
 def get_feature_matching(
     desc_1, desc_2, pts_1, pts_2, img_1, img_2, ratio_threshold=0.7
 ):
+    """Matches features between two sets using Sum of Squared Differences (SSD) and Ratio Test.
+
+    Args:
+        desc_1, desc_2 (numpy.ndarray): Descriptor vectors for images 1 and 2.
+        pts_1, pts_2 (numpy.ndarray): Spatial coordinates for the descriptors.
+        img_1, img_2 (numpy.ndarray): Original images for visualization.
+        ratio_threshold (float): Lowe's ratio test threshold (typically 0.7 - 0.8).
+
+    Returns:
+        tuple: (cv2.DMatch_list, matched_pts_1, matched_pts_2, visualization_img)
+    """
     desc_1_reshaped = desc_1.reshape(desc_1.shape[0], -1)
     desc_2_reshaped = desc_2.reshape(desc_2.shape[0], -1)
 
@@ -283,26 +372,54 @@ def get_feature_matching(
         flags=cv2.DrawMatchesFlags_NOT_DRAW_SINGLE_POINTS,
     )
 
-    matched_pts_1 = np.array([pts_1[m.queryIdx] for m in matched_pairs], dtype=np.float32)
-    matched_pts_2 = np.array([pts_2[m.trainIdx] for m in matched_pairs], dtype=np.float32)
+    matched_pts_1 = np.array(
+        [pts_1[m.queryIdx] for m in matched_pairs], dtype=np.float32
+    )
+    matched_pts_2 = np.array(
+        [pts_2[m.trainIdx] for m in matched_pairs], dtype=np.float32
+    )
 
     return matched_pairs, matched_pts_1, matched_pts_2, matched_img
 
 
 def normalize_points(pts):
+    """Translates and scales 2D points so their centroid is at the origin and average distance is sqrt(2).
+
+    This normalization is crucial for the stability of the Direct Linear Transform (DLT)
+    when computing homographies.
+
+    Args:
+        pts (numpy.ndarray): Nx2 array of points to be normalized.
+
+    Returns:
+        tuple: (normalized_pts, T)
+            normalized_pts (numpy.ndarray): The transformed Nx2 points.
+            T (numpy.ndarray): The 3x3 normalization transformation matrix.
+    """
     pts = np.asarray(pts, dtype=np.float64)
     mean = np.mean(pts, axis=0)
     pts_centered = pts - mean
     dists = np.sqrt(np.sum(pts_centered**2, axis=1))
     mean_dist = np.mean(dists) + 1e-12
     s = np.sqrt(2.0) / mean_dist
-    T = np.array([[s, 0, -s * mean[0]], [0, s, -s * mean[1]], [0, 0, 1]], dtype=np.float64)
+    T = np.array(
+        [[s, 0, -s * mean[0]], [0, s, -s * mean[1]], [0, 0, 1]], dtype=np.float64
+    )
     pts_h = np.hstack([pts, np.ones((pts.shape[0], 1), dtype=np.float64)])
     pts_n = (T @ pts_h.T).T
     return pts_n[:, :2], T
 
 
 def compute_homography(pts1, pts2):
+    """Calculates the Homography matrix H using Normalized Direct Linear Transform (DLT).
+
+    Args:
+        pts1 (numpy.ndarray): Source points (Nx2).
+        pts2 (numpy.ndarray): Destination points (Nx2).
+
+    Returns:
+        numpy.ndarray: 3x3 Homography matrix.
+    """
     pts1 = np.asarray(pts1, dtype=np.float64)
     pts2 = np.asarray(pts2, dtype=np.float64)
 
@@ -330,6 +447,30 @@ def compute_homography(pts1, pts2):
 
 
 def apply_homography(H, pts):
+    """Maps a set of 2D points to a new projective space using a Homography matrix.
+
+    This function performs the transformation of points from a source image plane
+    to a destination image plane. It converts 2D Euclidean coordinates to
+    homogeneous coordinates, applies the 3x3 transformation matrix, and
+    projects the result back into 2D space by normalizing with the scale factor.
+
+    The mathematical operation is:
+    1.  Append 1 to each point: [x, y] -> [x, y, 1]
+    2.  Projective transform: [x', y', w'] = H * [x, y, 1]^T
+    3.  Normalized coordinates: [x_final, y_final] = [x'/w', y'/w']
+
+    Args:
+        H (numpy.ndarray): A 3x3 homography matrix (float64).
+        pts (numpy.ndarray): An Nx2 array of points (x, y) to be transformed.
+
+    Returns:
+        numpy.ndarray: An Nx2 array containing the projected (x, y) coordinates
+            in the destination plane.
+
+    Note:
+        A small epsilon (1e-12) is added to the denominator during normalization
+        to prevent ZeroDivisionError if a point projects to infinity.
+    """
     pts = np.asarray(pts, dtype=np.float64)
     pts_h = np.hstack([pts, np.ones((pts.shape[0], 1), dtype=np.float64)])
     proj = (H @ pts_h.T).T
@@ -337,7 +478,21 @@ def apply_homography(H, pts):
     return proj[:, :2]
 
 
-def ransac_homography(matched_pts_1, matched_pts_2, tau=5.0, Nmax=2000, inlier_goal=0.9):
+def ransac_homography(
+    matched_pts_1, matched_pts_2, tau=5.0, Nmax=2000, inlier_goal=0.9
+):
+    """Estimates a robust Homography matrix using the RANSAC algorithm to filter outliers.
+
+    Args:
+        matched_pts_1 (numpy.ndarray): Points from image 1.
+        matched_pts_2 (numpy.ndarray): Points from image 2.
+        tau (float): Distance threshold (in pixels) to consider a point an inlier.
+        Nmax (int): Maximum number of iterations.
+        inlier_goal (float): Termination condition based on inlier ratio.
+
+    Returns:
+        tuple: (best_H, inlier_mask) or (None, None) if matching fails.
+    """
     matched_pts_1 = np.asarray(matched_pts_1, dtype=np.float64)
     matched_pts_2 = np.asarray(matched_pts_2, dtype=np.float64)
 
@@ -375,11 +530,24 @@ def ransac_homography(matched_pts_1, matched_pts_2, tau=5.0, Nmax=2000, inlier_g
     if best_inliers is None or best_count < 4:
         return None, None
 
-    H_best = compute_homography(matched_pts_1[best_inliers], matched_pts_2[best_inliers])
+    H_best = compute_homography(
+        matched_pts_1[best_inliers], matched_pts_2[best_inliers]
+    )
     return H_best, best_inliers
 
 
 def crop_black_borders(img):
+    """Removes empty (black) padding from the edges of a stitched panorama.
+
+    Uses contour detection to find the largest non-zero bounding box and crops
+    the image to that region with a small 2-pixel inward buffer.
+
+    Args:
+        img (numpy.ndarray): The input image (typically a panorama with black borders).
+
+    Returns:
+        numpy.ndarray: The cropped image.
+    """
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     _, thresh = cv2.threshold(gray, 1, 255, cv2.THRESH_BINARY)
 
@@ -393,6 +561,16 @@ def crop_black_borders(img):
 
 
 def create_panorama_reference_frame(images, homographies, reference_idx):
+    """Stitches multiple images into a single global canvas relative to a reference frame.
+
+    Args:
+        images (list): List of color images.
+        homographies (list): List of 3x3 matrices mapping each image to the reference.
+        reference_idx (int): The index of the image whose coordinate system is used.
+
+    Returns:
+        numpy.ndarray: The final cropped panorama.
+    """
     all_corners = []
     for i, img in enumerate(images):
         if homographies[i] is None:
@@ -405,7 +583,9 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
     [x_min, y_min] = np.int32(all_corners.min(axis=0).ravel() - 0.5)
     [x_max, y_max] = np.int32(all_corners.max(axis=0).ravel() + 0.5)
 
-    translation = np.array([[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], dtype=np.float64)
+    translation = np.array(
+        [[1, 0, -x_min], [0, 1, -y_min], [0, 0, 1]], dtype=np.float64
+    )
     out_w, out_h = x_max - x_min, y_max - y_min
 
     panorama = np.zeros((out_h, out_w, 3), dtype=np.uint8)
@@ -425,7 +605,9 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
         if i == reference_idx or homographies[i] is None:
             continue
 
-        warped = cv2.warpPerspective(images[i], translation @ homographies[i], (out_w, out_h))
+        warped = cv2.warpPerspective(
+            images[i], translation @ homographies[i], (out_w, out_h)
+        )
         gray_warped = cv2.cvtColor(warped, cv2.COLOR_BGR2GRAY)
         _, binary_mask = cv2.threshold(gray_warped, 1, 255, cv2.THRESH_BINARY)
 
@@ -435,6 +617,24 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
 
 
 def process_dataset(root_dir, output_dir, dataset_name="Train"):
+    """Orchestrates the full panorama stitching pipeline for a collection of image sets.
+
+    The pipeline follows these stages:
+    1.  Image loading and Cylindrical Warping.
+    2.  Feature detection (Shi-Tomasi) and Suppression (ANMS).
+    3.  Feature description and matching (SSD + Ratio Test).
+    4.  Robust Homography estimation (RANSAC).
+    5.  Global alignment relative to a reference frame.
+    6.  Distance-based blending and final cropping.
+
+    Args:
+        root_dir (str): Path to the dataset directory containing set folders.
+        output_dir (str): Destination path for saving intermediate and final results.
+        dataset_name (str): Label used for naming output files (e.g., 'Train', 'Test').
+
+    Returns:
+        None: Results are saved directly to the disk.
+    """
     PATCH_SIZE = 41
     OUTPUT_SIZE = 8
     BLOCK_SIZE = 3
@@ -444,7 +644,9 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
     output_base = setup_output_directory(output_dir)
 
     root = Path(root_dir)
-    set_folders = sorted([p for p in root.iterdir() if p.is_dir()], key=lambda p: p.name)
+    set_folders = sorted(
+        [p for p in root.iterdir() if p.is_dir()], key=lambda p: p.name
+    )
 
     for set_dir in set_folders:
         print(f"\n{'='*70}\n[{dataset_name}] Processing {set_dir.name}\n{'='*70}")
@@ -472,7 +674,10 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
                 img=cyl_images[i].copy(), return_visualization=True
             )
             save_output_image(
-                corner_vis, f"{dataset_name}_{set_dir.name}_corners_img{i}.png", "corners", output_base
+                corner_vis,
+                f"{dataset_name}_{set_dir.name}_corners_img{i}.png",
+                "corners",
+                output_base,
             )
 
             if len(candidates) == 0:
@@ -485,20 +690,30 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
                 cyl_images_gray[i], blockSize=BLOCK_SIZE, ksize=APERTURE_SIZE
             )
             strength = eigen_vals[candidates_int[:, 1], candidates_int[:, 0]]
-            anms_pts, _ = apply_ANMS(candidates_int.astype(np.float32), strength, N_CORNERS)
+            anms_pts, _ = apply_ANMS(
+                candidates_int.astype(np.float32), strength, N_CORNERS
+            )
 
             anms_vis = visualize_anms(cyl_images[i].copy(), anms_pts)
             save_output_image(
-                anms_vis, f"{dataset_name}_{set_dir.name}_anms_img{i}.png", "anms", output_base
+                anms_vis,
+                f"{dataset_name}_{set_dir.name}_anms_img{i}.png",
+                "anms",
+                output_base,
             )
 
-            desc = get_feature_descriptors(cyl_images_gray[i], anms_pts, PATCH_SIZE, OUTPUT_SIZE)
+            desc = get_feature_descriptors(
+                cyl_images_gray[i], anms_pts, PATCH_SIZE, OUTPUT_SIZE
+            )
             ALL_DESCRIPTORS.append(desc)
             ALL_ANMS_POINTS.append(anms_pts)
 
             fd_vis = visualize_descriptors_2d(desc)
             save_output_image(
-                fd_vis, f"{dataset_name}_{set_dir.name}_FD_img{i}.png", "descriptors", output_base
+                fd_vis,
+                f"{dataset_name}_{set_dir.name}_FD_img{i}.png",
+                "descriptors",
+                output_base,
             )
 
         n = len(cyl_images)
@@ -533,8 +748,14 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
                 pairwise_H[(i, i + 1)] = H_local
 
                 inlier_matches = [m for k, m in enumerate(matches) if inliers[k]]
-                kp_1 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in ALL_ANMS_POINTS[i]]
-                kp_2 = [cv2.KeyPoint(float(p[0]), float(p[1]), 1) for p in ALL_ANMS_POINTS[i + 1]]
+                kp_1 = [
+                    cv2.KeyPoint(float(p[0]), float(p[1]), 1)
+                    for p in ALL_ANMS_POINTS[i]
+                ]
+                kp_2 = [
+                    cv2.KeyPoint(float(p[0]), float(p[1]), 1)
+                    for p in ALL_ANMS_POINTS[i + 1]
+                ]
 
                 ransac_img = cv2.drawMatches(
                     img1=cyl_images[i],
@@ -568,9 +789,14 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
 
         valid_count = sum(1 for h in homographies if h is not None)
         if valid_count >= 2:
-            panorama = create_panorama_reference_frame(cyl_images, homographies, reference_idx)
+            panorama = create_panorama_reference_frame(
+                cyl_images, homographies, reference_idx
+            )
             save_output_image(
-                panorama, f"{dataset_name}_mypano_{set_dir.name}.png", "panoramas", output_base
+                panorama,
+                f"{dataset_name}_mypano_{set_dir.name}.png",
+                "panoramas",
+                output_base,
             )
 
 
