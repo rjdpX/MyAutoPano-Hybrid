@@ -1,4 +1,4 @@
-# MyAutoPano — Project 1 (Phase 1)
+# MyAutoPano — Project 1 (Phase 1 & Phase 2)
 
 The project implements a full panorama stitching pipeline including cylindrical warping, feature detection, Adaptive Non-Maximal Suppression (ANMS), feature description, feature matching, homography estimation using RANSAC, and multiple blending strategies.
 
@@ -28,27 +28,6 @@ The project is divided into two distinct philosophies:
 - **Data Generation**: Automated pipeline for creating synthetic warped datasets for training.
 - **Supervised Learning**: Regression-based CNN trained to minimize L2 loss between predicted and ground-truth corner displacements.
 - **Unsupervised Learning**: Spatial Transformer Network (STN) with photometric loss, requiring no ground-truth labels.
-
----
-
-## 📂 Repository Structure
-
-```plaintext            
-Group4_p1.zip/
-├── Phase1/              # Traditional CV algorithms (Corner detection, RANSAC, Blending)
-│   └── Code/
-│       ├── Wrapper.py
-│       └── (additional modules)
-├── Phase2/              # Deep Learning models (Supervised & Unsupervised)
-│   ├── Code/
-│   │   └── Wrapper.py
-│   ├── Data_Gen/        # Scripts for synthetic data creation
-│   ├── Models/          # Model architectures and weights
-│   └── Training/        # Training loops and loss function implementations
-├── Data/                # Input images and datasets
-├── Results/             # Visual comparisons of stitching outputs
-└── Report.pdf           # Detailed technical analysis and performance metrics
-```
 
 ---
 
@@ -192,7 +171,7 @@ Group_p1.zip/
 ├── mypano_Set1_with_bundle_adjustment.png
 ├── mypano_Set2_with_bundle_adjustment.png
 ├── mypano_Set3_with_bundle_adjustment.png
-├── Report.pdf
+├── CV_P1_Report.pdf
 └── README.md
 ```
 
