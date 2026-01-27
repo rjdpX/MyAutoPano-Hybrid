@@ -1014,7 +1014,6 @@ def process_dataset(root_dir, output_dir, dataset_name="Train"):
 
 
 def run_on_train():
-    # Your screenshot shows: PHASE1/Data/Train
     process_dataset(
         root_dir="Data/Train",
         output_dir="OutputImages",
@@ -1023,15 +1022,13 @@ def run_on_train():
 
 
 def run_on_test():
-    # Your screenshot shows: PHASE1/P1Ph1TestSet/Phase1/TestSet1..4
     process_dataset(
-        root_dir="P1Ph1TestSet/Phase1",
+        root_dir="Data/Test",
         output_dir="OutputImages",
         dataset_name="Test",
     )
 
 
 if __name__ == "__main__":
-    # Uncomment the one you want
     run_on_train()
     run_on_test()
