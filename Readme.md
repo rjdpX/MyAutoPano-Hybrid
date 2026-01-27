@@ -1,4 +1,4 @@
-# MyAutoPano — Project 1 (Phase 1 & Phase 2)
+# MyAutoPano — Project 1 (Phase 1)
 
 The project implements a full panorama stitching pipeline including cylindrical warping, feature detection, Adaptive Non-Maximal Suppression (ANMS), feature description, feature matching, homography estimation using RANSAC, and multiple blending strategies.
 
