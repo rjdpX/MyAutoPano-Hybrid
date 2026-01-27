@@ -346,9 +346,9 @@ def view_img(img):
     cv2.destroyAllWindows()
 
 
-def save_img(img, img_name):
+def save_img(img, img_name, set_dir):
     cv2.imwrite(img_name, img)
-    print(f"{img_name} saved successfully!")
+    print(f"{set_dir.name}_{img_name} saved successfully!")
 
 
 def strength_score(points):
@@ -428,7 +428,15 @@ def get_feature_descriptors(gray_img, feature_pts, patch_size, output_shape):
 
 
 def get_feature_matching(
-    desc_1, desc_2, pts_1, pts_2, img_1, img_2, ratio_threshold=0.7, pair_name=""
+    desc_1,
+    desc_2,
+    pts_1,
+    pts_2,
+    img_1,
+    img_2,
+    set_dir,
+    pair_name="",
+    ratio_threshold=0.7,
 ):
 
     desc_1_reshaped = desc_1.reshape(desc_1.shape[0], -1)
@@ -478,7 +486,7 @@ def get_feature_matching(
     else:
         print("Match ratio: 0.00%")
 
-    save_img(matched_img, f"matching_{pair_name}.png")
+    save_img(matched_img, f"matching_{set_dir.name}_{pair_name}.png", set_dir=set_dir)
 
     matched_pts_1 = np.array(
         [pts_1[m.queryIdx] for m in matched_pairs], dtype=np.float32
@@ -712,11 +720,11 @@ def main():
         # focal_length = img_files[0].shape[1] * 0.8
         # focal_length = img_files[0].shape[1] * 1.1
         # focal_length = img_files[0].shape[1] * 1.2
-        focal_length = img_files[0].shape[1] * 1.5
 
         # Step 0: Pre-warp to cylinder
         cyl_images = []
         cyl_images_gray = []
+        focal_length = img_files[0].shape[1] * 1.1
 
         for i in range(len(img_files)):
             warped_color, _ = cylindrical_warp(img_files[i], focal_length)
@@ -774,6 +782,7 @@ def main():
                 ALL_ANMS_POINTS[i + 1],
                 cyl_images[i],
                 cyl_images[i + 1],
+                set_dir,
                 pair_name=f"Cyl_Seq_{i}_{i+1}",
                 ratio_threshold=0.7,
             )
@@ -820,7 +829,7 @@ def main():
             panorama = create_panorama_reference_frame(
                 cyl_images, homographies, reference_idx
             )
-            save_img(panorama, f"mypano_{set_dir.name}.png")
+            save_img(panorama, f"mypano_{set_dir.name}.png", set_dir=set_dir)
 
 
 # def main():
