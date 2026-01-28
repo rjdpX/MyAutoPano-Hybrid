@@ -123,7 +123,7 @@ python Code/Wrapper.py
 After running the project, the directory structure will expand to include generated outputs:
 
 ```plaintext
-Group_p1.zip/
+Group9_p1.zip/
 ├── Phase1/
 │   ├── Code/
 │   │   └── Wrapper.py
