@@ -678,11 +678,11 @@ def create_panorama_reference_frame(images, homographies, reference_idx):
         _, binary_mask = cv2.threshold(gray_warped, 1, 255, cv2.THRESH_BINARY)
 
         # # Use the soft mask for blending
-        panorama = multi_band_blend(panorama, warped, binary_mask)
+        # panorama = multi_band_blend(panorama, warped, binary_mask)
         # panorama = poisson_blend(panorama, warped, binary_mask)
 
         # Use distance blending instead of Poisson
-        # panorama, pano_mask = distance_blend(panorama, warped, pano_mask, binary_mask)
+        panorama, pano_mask = distance_blend(panorama, warped, pano_mask, binary_mask)
 
     return crop_black_borders(panorama)
 
