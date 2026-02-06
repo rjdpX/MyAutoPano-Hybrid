@@ -56,14 +56,32 @@ def remap(x, oMin, oMax, iMin, iMax):
     return result
 
 
+# def FindLatestModel(CheckPointPath):
+#     FileList = glob.glob(
+#         CheckPointPath + "*.ckpt.index"
+#     )  # * means all if need specific format then *.csv
+#     LatestFile = max(FileList, key=os.path.getctime)
+#     # Strip everything else except needed information
+#     LatestFile = LatestFile.replace(CheckPointPath, "")
+#     LatestFile = LatestFile.replace(".ckpt.index", "")
+#     return LatestFile
+
+
 def FindLatestModel(CheckPointPath):
-    FileList = glob.glob(
-        CheckPointPath + "*.ckpt.index"
-    )  # * means all if need specific format then *.csv
+    # Search for all .ckpt files
+    FileList = glob.glob(os.path.join(CheckPointPath, "*.ckpt"))
+
+    if not FileList:
+        return None
+
+    # Option A: Get the file with the latest creation time
     LatestFile = max(FileList, key=os.path.getctime)
-    # Strip everything else except needed information
-    LatestFile = LatestFile.replace(CheckPointPath, "")
-    LatestFile = LatestFile.replace(".ckpt.index", "")
+
+    # Clean up the path to get just the filename without extension
+    # This assumes your SaveName was: CheckPointPath + str(Epochs) + "model.ckpt"
+    filename = os.path.basename(LatestFile)
+    LatestFile = filename.replace(".ckpt", "")
+
     return LatestFile
 
 
