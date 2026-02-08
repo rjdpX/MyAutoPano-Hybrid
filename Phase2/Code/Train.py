@@ -474,14 +474,17 @@ def TrainOperation(
     if Mode == "supervised":
 
         # Supervised: Use AdamW with weight decay + OneCycleLR
-        optimizer = torch.optim.AdamW(
-            model.parameters(), lr=LR, weight_decay=1e-4, eps=1e-8
-        )
+        # optimizer = torch.optim.AdamW(
+        #     model.parameters(), lr=LR, weight_decay=1e-4, eps=1e-8
+        # )
+
+        optimizer = torch.optim.AdamW(model.parameters(), weight_decay=1e-4, eps=1e-8)
 
         # OneCycleLR for dynamic learning rate
         NumStepsPerEpoch = max(len(TrainCachedSamples) // MiniBatchSize, 1)
         total_steps = NumEpochs * NumStepsPerEpoch
 
+        ## Experiments -----------------------------------
         # scheduler = torch.optim.lr_scheduler.OneCycleLR(
         #     optimizer,
         #     max_lr=LR,
@@ -512,15 +515,42 @@ def TrainOperation(
         #     final_div_factor=1e4,  # End at 1e-7 (allows fine-tuning)
         # )
 
+        # scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        #     optimizer,
+        #     max_lr=8e-4,
+        #     total_steps=total_steps,
+        #     pct_start=0.25,
+        #     anneal_strategy="cos",
+        #     div_factor=20,  # start ~4e-5
+        #     final_div_factor=5e3,  # end ~1.6e-7
+        # )
+
+        ##########################################
+        ### Dynamic Learning Rate (OneCycleLR) ###
+        ##########################################
+
         scheduler = torch.optim.lr_scheduler.OneCycleLR(
             optimizer,
-            max_lr=8e-4,
+            max_lr=1e-3,  # ↓ From 5e-3 (too high for homography)
             total_steps=total_steps,
-            pct_start=0.25,
+            pct_start=0.3,  # ↑ Slightly longer warmup
             anneal_strategy="cos",
-            div_factor=20,  # start ~4e-5
-            final_div_factor=5e3,  # end ~1.6e-7
+            div_factor=25,  # Smoother decay
+            final_div_factor=1e4,
         )
+
+        # # Using OneCycleLR for dynamic learning rate
+        # scheduler = torch.optim.lr_scheduler.OneCycleLR(
+        #     Optimizer,
+        #     max_lr=5e-3,
+        #     total_steps=total_steps,
+        #     pct_start=0.25,
+        #     anneal_strategy="cos",
+        #     div_factor=20,
+        #     final_div_factor=1e4,
+        # )
+
+        ##########################################
 
         use_scheduler = True
         print("Using AdamW optimizer with OneCycleLR scheduler")
@@ -535,8 +565,9 @@ def TrainOperation(
 
     # Choose loss function based on mode
     if Mode == "supervised":
-        loss_fn = SupervisedLoss(mode="winged")
-        print("Using Winged loss on H4pt")
+        # loss_fn = SupervisedLoss(mode="winged")
+        loss_fn = SupervisedLoss(mode="mse")
+        print("Using MSE loss on H4pt")
     else:
         loss_fn = PhotometricLoss(mode="charbonnier", eps=1e-6, charbonnier_alpha=0.5)
         print("Using Unsupervised Photometric Loss")
