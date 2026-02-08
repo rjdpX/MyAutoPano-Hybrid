@@ -1,0 +1,28 @@
+======================================================================
+COMPREHENSIVE TEST RESULTS
+======================================================================
+Total Samples:        5000
+Mean Pixel Error:     30.6661 px
+Median Pixel Error:   30.2226 px
+Std Pixel Error:      7.5355 px
+Max Pixel Error:      64.8132 px
+Min Pixel Error:      8.1206 px
+----------------------------------------------------------------------
+Per-Corner Mean Errors:
+  Corner 1: 26.2827 ± 10.7594 px
+  Corner 2: 36.4195 ± 16.8965 px
+  Corner 3: 27.0654 ± 11.5199 px
+  Corner 4: 32.8969 ± 15.7002 px
+----------------------------------------------------------------------
+Percentile Analysis:
+  25th percentile: 25.4545 px
+  50th percentile: 30.2226 px
+  75th percentile: 35.4443 px
+  90th percentile: 40.4828 px
+  95th percentile: 43.6014 px
+  99th percentile: 50.8694 px
+----------------------------------------------------------------------
+Inference Performance:
+  Mean Time:    0.83 ± 3.95 ms
+  Throughput:   1211.7 samples/sec
+======================================================================

@@ -96,10 +96,7 @@ def ensure_min_size(img: np.ndarray, patch_h: int, patch_w: int, rho: int) -> np
     return resized
 
 
-# =========================
 # GPU-Accelerated Batch Generation
-# =========================
-
 def sample_batch_patches(
     img_tensor: torch.Tensor,  # (1, H, W) on device
     cfg: DataGenConfig,

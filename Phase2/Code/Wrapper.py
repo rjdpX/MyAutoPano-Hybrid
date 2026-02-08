@@ -8,18 +8,13 @@ Author(s):
 Lening Li (lli4@wpi.edu)
 Teaching Assistant in Robotics Engineering,
 Worcester Polytechnic Institute
-
-Panorama stitching using:
-- Shi-Tomasi corner detection
-- Custom patch-based feature descriptors
-- Custom SSD-based feature matching with ratio test
-- Deep learning homography estimation (best.pt)
-- Feathered blending
 """
 
 import argparse
 import glob
 import re
+import gc
+import time
 from pathlib import Path
 from typing import List, Tuple, Dict, Optional
 import numpy as np
@@ -30,9 +25,19 @@ import matplotlib.pyplot as plt
 # Import from Network module
 from Network.Network import Homographynet, tensor_dlt
 
-
 # 1. IMAGE LOADING
-def read_images(image_path: str) -> List[np.ndarray]:
+
+def read_images(image_path: str, max_dimension: Optional[int] = None) -> List[np.ndarray]:
+    """
+    Read all images from the given path with optional downsampling.
+    
+    Args:
+        image_path: Path to folder containing images or pattern
+        max_dimension: If set, resize images so max(width, height) <= this value
+    
+    Returns:
+        List of images in BGR format
+    """
     if Path(image_path).is_dir():
         pattern = str(Path(image_path) / "*.jpg")
         img_files = glob.glob(pattern)
@@ -45,7 +50,7 @@ def read_images(image_path: str) -> List[np.ndarray]:
     if len(img_files) == 0:
         raise FileNotFoundError(f"No images found in: {image_path}")
     
-    # Natural (numeric) sorting - fixes issue with 10.jpg coming before 2.jpg
+    # Natural (numeric) sorting
     def natural_sort_key(s):
         """Extract numbers from filename for proper numeric sorting"""
         return [int(text) if text.isdigit() else text.lower() 
@@ -54,20 +59,36 @@ def read_images(image_path: str) -> List[np.ndarray]:
     img_files = sorted(img_files, key=natural_sort_key)
     
     images = []
-    for img_file in img_files:
+    print(f"\nLoading {len(img_files)} images...")
+    
+    for i, img_file in enumerate(img_files):
         img = cv2.imread(img_file)
         if img is None:
             print(f"Warning: Could not read {img_file}")
             continue
+    
+        if max_dimension is not None:
+            h, w = img.shape[:2]
+            if max(h, w) > max_dimension:
+                scale = max_dimension / max(h, w)
+                new_w = int(w * scale)
+                new_h = int(h * scale)
+                img = cv2.resize(img, (new_w, new_h), interpolation=cv2.INTER_AREA)
+                print(f"  [{i+1:2d}] {Path(img_file).name}: {(h,w)} → {img.shape} (downsampled)")
+            else:
+                print(f"  [{i+1:2d}] {Path(img_file).name}: {img.shape}")
+        else:
+            print(f"  [{i+1:2d}] {Path(img_file).name}: {img.shape}")
+        
         images.append(img)
-        print(f"Loaded: {Path(img_file).name} - Shape: {img.shape}")
     
     return images
 
-# 2. SHI-TOMASI CORNER DETECTION
+# 2. SHI-TOMASI CORNER DETECTION 
 
 def detect_shi_tomasi_corners(image: np.ndarray, max_corners: int = 1000, 
                                quality_level: float = 0.01, min_distance: int = 10) -> np.ndarray:
+    """Detect Shi-Tomasi corners using cv2.goodFeaturesToTrack."""
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     
     corners = cv2.goodFeaturesToTrack(
@@ -89,6 +110,9 @@ def detect_shi_tomasi_corners(image: np.ndarray, max_corners: int = 1000,
 
 def compute_descriptors(image: np.ndarray, keypoints: np.ndarray, 
                         patch_size: int = 40, output_size: int = 8) -> Tuple[List, np.ndarray]:
+    """
+    Compute custom patch-based descriptors around detected keypoints.
+    """
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
     
     half_patch = patch_size // 2
@@ -145,6 +169,11 @@ def compute_descriptors(image: np.ndarray, keypoints: np.ndarray,
 
 def match_features(desc1: np.ndarray, desc2: np.ndarray, 
                    ratio_thresh: float = 0.75) -> List[Tuple[int, int, float]]:
+    """
+    Match features using custom SSD-based matching with Lowe's ratio test.
+    
+    PRESERVED: Original custom SSD matching implementation
+    """
     # Flatten descriptors to ensure they are 2D arrays
     desc1 = desc1.reshape(desc1.shape[0], -1).astype(np.float32)
     desc2 = desc2.reshape(desc2.shape[0], -1).astype(np.float32)
@@ -171,7 +200,7 @@ def match_features(desc1: np.ndarray, desc2: np.ndarray,
         
         # Apply Lowe's ratio test
         # Accept match only if best SSD is significantly lower than second best
-        # rejects ambiguous matches in repetitive patterns
+        # Rejects ambiguous matches in repetitive patterns
         if best_ssd < ratio_thresh * second_best_ssd:
             matches.append((i, best_idx, float(best_ssd)))
     
@@ -179,13 +208,17 @@ def match_features(desc1: np.ndarray, desc2: np.ndarray,
 
 
 def get_matched_points(kp1: List, kp2: List, matches: List[Tuple[int, int, float]]) -> Tuple[np.ndarray, np.ndarray]:
+    """Extract matched point coordinates from keypoints and matches."""
     pts1 = np.float32([kp1[m[0]].pt for m in matches])
     pts2 = np.float32([kp2[m[1]].pt for m in matches])
     return pts1, pts2
 
-# 5. DEEP LEARNING HOMOGRAPHY ESTIMATION
+# 5. DEEP LEARNING HOMOGRAPHY ESTIMATION 
 
 class HomographyEstimator:
+    """
+    Homography estimator using deep learning model.
+    """
     
     def __init__(self, model_path: str, device: str = "cuda"):
         """
@@ -195,12 +228,38 @@ class HomographyEstimator:
             model_path: Path to best.pt checkpoint
             device: "cuda" or "cpu"
         """
-        self.device = torch.device(device if torch.cuda.is_available() else "cpu")
-        self.model = Homographynet(in_channels=2).to(self.device)
+        #self.device = torch.device(device if torch.cuda.is_available() else "cpu")
+
+        if device == "cuda" and torch.cuda.is_available():
+            self.device = torch.device("cuda")
+        else:
+            self.device = torch.device("cpu")
+
+        #self.model = Homographynet(in_channels=2).to(self.device)
+        self.model = Homographynet(InputSize=128, OutputSize=8).to(self.device)
+
         
         # Load checkpoint
-        checkpoint = torch.load(model_path, map_location=self.device)
-        self.model.load_state_dict(checkpoint["model_state_dict"])
+        checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+        
+        # if "model_state_dict" in checkpoint:
+        #     self.model.load_state_dict(checkpoint["model_state_dict"])
+        # else:
+        #     self.model.load_state_dict(checkpoint)
+        
+        checkpoint = torch.load(model_path, map_location=self.device, weights_only=False)
+        state = checkpoint["model_state_dict"] if (isinstance(checkpoint, dict) and "model_state_dict" in checkpoint) else checkpoint
+
+        # strip "model." prefix if present
+        state = {k.replace("model.", ""): v for k, v in state.items()}
+
+        # drop STN keys if your current forward ignores them / shapes differ
+        drop_prefixes = ("localization.", "fc_loc.")
+        state = {k: v for k, v in state.items() if not k.startswith(drop_prefixes)}
+
+        missing, unexpected = self.model.load_state_dict(state, strict=False)
+        print(f"[INFO] Loaded weights strict=False | missing={len(missing)} unexpected={len(unexpected)}")
+
         self.model.eval()
         
         print(f"Loaded model from {model_path}")
@@ -212,7 +271,6 @@ class HomographyEstimator:
         """
         Estimate homography using the deep learning model.
         Uses multiple patch pairs and averages the predictions.
-        
         Args:
             img1: First image (BGR)
             img2: Second image (BGR)
@@ -253,7 +311,7 @@ class HomographyEstimator:
                 valid_homographies.append(H)
         
         if len(valid_homographies) == 0:
-            print("Warning: Could not estimate homography, using identity")
+            print("  Warning: Could not estimate homography, using identity")
             return np.eye(3, dtype=np.float32)
         
         # Average the homographies (simple element-wise mean)
@@ -290,6 +348,7 @@ class HomographyEstimator:
     def _predict_homography_from_patches(self, PA: np.ndarray, PB: np.ndarray,
                                          pt1: np.ndarray, pt2: np.ndarray,
                                          patch_size: int) -> Optional[np.ndarray]:
+        """Predict homography from patch pair using deep learning model."""
         with torch.no_grad():
             # Normalize patches
             PA_norm = PA.astype(np.float32) / 255.0
@@ -334,37 +393,104 @@ class HomographyEstimator:
             
             return H_image
 
-# 6. STITCHING WITH FEATHERED BLENDING
+# 6. FEATURE PRECOMPUTATION 
 
-def estimate_panorama_order(images: List[np.ndarray], matcher_params: Dict) -> List[int]:
-    n = len(images)
+def precompute_all_features(images: List[np.ndarray], matcher_params: Dict) -> Tuple[List, List, List]:
+    """
+    Precompute corners, keypoints, and descriptors for all images.
+    Args:
+        images: List of input images
+        matcher_params: Dictionary with 'max_corners' parameter
     
+    Returns:
+        corners_list: List of corner arrays for each image
+        keypoints_list: List of keypoint lists for each image  
+        descriptors_list: List of descriptor arrays for each image
+    """
+    print("\n" + "="*80)
+    print("Precomputing features for all images (major optimization)...")
+    print("="*80)
+    
+    corners_list = []
+    keypoints_list = []
+    descriptors_list = []
+    
+    start_time = time.time()
+    
+    for i, img in enumerate(images):
+        corners = detect_shi_tomasi_corners(img, max_corners=matcher_params['max_corners'])
+        kp, desc = compute_descriptors(img, corners)
+        
+        corners_list.append(corners)
+        keypoints_list.append(kp)
+        descriptors_list.append(desc)
+        
+        print(f"  Image {i:2d}: {len(corners):4d} corners, {len(kp):4d} keypoints")
+    
+    elapsed = time.time() - start_time
+    print(f"\n✓ Feature computation took {elapsed:.1f}s ({elapsed/len(images):.2f}s per image)")
+    print("="*80)
+    
+    return corners_list, keypoints_list, descriptors_list
+
+# 7. ORDER ESTIMATION 
+
+def estimate_panorama_order(images: List[np.ndarray], 
+                           keypoints_list: List, 
+                           descriptors_list: List,
+                           matcher_params: Dict) -> List[int]:
+    """
+    Estimate optimal stitching order via all-pairs matching.
+    Args:
+        images: List of input images
+        keypoints_list: Precomputed keypoints for each image
+        descriptors_list: Precomputed descriptors for each image
+        matcher_params: Dictionary with 'ratio_thresh' parameter
+    
+    Returns:
+        order: List of image indices in stitching order
+    """
+    n = len(images)
     match_counts = np.zeros((n, n), dtype=int)
     
-    print("\nComputing pairwise matches for order estimation...")
+    print("\n" + "="*80)
+    print("Computing pairwise matches for order estimation...")
+    print("="*80)
+    
+    start_time = time.time()
+    total_pairs = n * (n - 1) // 2
+    processed = 0
+    
     for i in range(n):
         for j in range(i + 1, n):
-            # Detect features
-            corners_i = detect_shi_tomasi_corners(images[i], max_corners=matcher_params['max_corners'])
-            corners_j = detect_shi_tomasi_corners(images[j], max_corners=matcher_params['max_corners'])
+            desc_i = descriptors_list[i]
+            desc_j = descriptors_list[j]
             
-            kp_i, desc_i = compute_descriptors(images[i], corners_i)
-            kp_j, desc_j = compute_descriptors(images[j], corners_j)
-            
-            # Match (SSD-based matching)
+            # Match (SSD-based matching - original implementation)
             matches = match_features(desc_i, desc_j, ratio_thresh=matcher_params['ratio_thresh'])
             
             match_counts[i, j] = len(matches)
             match_counts[j, i] = len(matches)
             
-            print(f"  Image {i} <-> Image {j}: {len(matches)} matches")
+            processed += 1
+            if processed % 10 == 0 or processed == total_pairs:
+                elapsed = time.time() - start_time
+                avg_time = elapsed / processed
+                remaining = (total_pairs - processed) * avg_time
+                print(f"  [{processed:3d}/{total_pairs}] Image {i:2d} ↔ Image {j:2d}: {len(matches):4d} matches "
+                      f"(est. {remaining:.1f}s remaining)")
     
-    # Find stitching order
-    # Start with the image that has most total matches
+    elapsed = time.time() - start_time
+    print(f"\n✓ Pairwise matching took {elapsed:.1f}s")
+    
+    # Find stitching order - start with image that has most total matches
     total_matches = match_counts.sum(axis=1)
     current = np.argmax(total_matches)
     order = [current]
     used = {current}
+    
+    print(f"\nDetermining stitching order...")
+    print(f"  Starting with image {current} (most total matches: {total_matches[current]})")
     
     while len(order) < n:
         # Find the unused image with most matches to current
@@ -382,17 +508,25 @@ def estimate_panorama_order(images: List[np.ndarray], matcher_params: Dict) -> L
                 if i not in used:
                     order.append(i)
                     used.add(i)
+                    print(f"  Image {i} added (no strong matches, arbitrary placement)")
             break
         
         order.append(best_next)
         used.add(best_next)
+        print(f"  Image {best_next} → {best_count} matches to previous")
         current = best_next
     
-    print(f"\nEstimated stitching order: {order}")
+    print(f"\n✓ Final stitching order: {order}")
+    print("="*80)
+    
     return order
 
+# 8. STITCHING WITH FEATHERED BLENDING 
 
 def stitch_image_pair(img1: np.ndarray, img2: np.ndarray, H: np.ndarray) -> np.ndarray:
+    """
+    Stitch two images using feathered blending.
+    """
     h1, w1 = img1.shape[:2]
     h2, w2 = img2.shape[:2]
     
@@ -480,7 +614,7 @@ def stitch_image_pair(img1: np.ndarray, img2: np.ndarray, H: np.ndarray) -> np.n
                 img2_warped[overlap, c] * weight2[overlap]
             ).astype(np.uint8)
         
-        print(f"  Feathered blend: {overlap.sum()} overlap pixels")
+        print(f"  Feathered blend: {overlap.sum():,} overlap pixels")
     else:
         # No overlap - simple placement
         panorama = img2_warped.copy()
@@ -489,64 +623,123 @@ def stitch_image_pair(img1: np.ndarray, img2: np.ndarray, H: np.ndarray) -> np.n
     
     return panorama
 
+# 9. PANORAMA CREATION 
 
-def create_panorama(images: List[np.ndarray], estimator: HomographyEstimator,
+def create_panorama(images: List[np.ndarray], 
+                   corners_list: List,
+                   keypoints_list: List,
+                   descriptors_list: List,
+                   estimator: HomographyEstimator,
                    matcher_params: Dict) -> np.ndarray:
+    """
+    Create panorama by stitching images in estimated order.
+    
+    Args:
+        images: List of input images
+        corners_list: Precomputed corners for each image
+        keypoints_list: Precomputed keypoints for each image
+        descriptors_list: Precomputed descriptors for each image
+        estimator: HomographyEstimator instance
+        matcher_params: Dictionary with matching parameters
+    
+    Returns:
+        panorama: Final stitched panorama image
+    """
     if len(images) == 0:
         raise ValueError("No images provided")
     
     if len(images) == 1:
         return images[0]
     
-    # Estimate stitching order
-    order = estimate_panorama_order(images, matcher_params)
+    # PRESERVED: Original order estimation
+    order = estimate_panorama_order(images, keypoints_list, descriptors_list, matcher_params)
     ordered_images = [images[i] for i in order]
+    
+    print("\n" + "="*80)
+    print("Stitching panorama...")
+    print("="*80)
     
     # Start with first image
     panorama = ordered_images[0].copy()
+
+    pano_order_idx = order[0]
+    pano_kp = keypoints_list[pano_order_idx]
+    pano_desc = descriptors_list[pano_order_idx]
+    
+    stitch_start = time.time()
     
     # Stitch remaining images
     for i in range(1, len(ordered_images)):
-        print(f"\nStitching image {i + 1}/{len(ordered_images)}...")
+        iter_start = time.time()
+        
+        print(f"\n[Image {i}/{len(ordered_images)-1}] Stitching image {order[i]}...")
+        print("-" * 80)
         
         img_next = ordered_images[i]
+        next_order_idx = order[i]
         
-        # Detect corners
-        corners_pano = detect_shi_tomasi_corners(panorama, max_corners=matcher_params['max_corners'])
-        corners_next = detect_shi_tomasi_corners(img_next, max_corners=matcher_params['max_corners'])
+        kp_next = keypoints_list[next_order_idx]
+        desc_next = descriptors_list[next_order_idx]
         
-        print(f"  Detected {len(corners_pano)} corners in panorama")
-        print(f"  Detected {len(corners_next)} corners in new image")
+        print(f"  Panorama keypoints: {len(pano_kp):4d}")
+        print(f"  Next image keypoints: {len(kp_next):4d}")
         
-        # Compute descriptors 
-        kp_pano, desc_pano = compute_descriptors(panorama, corners_pano)
-        kp_next, desc_next = compute_descriptors(img_next, corners_next)
+        matches = match_features(pano_desc, desc_next, ratio_thresh=matcher_params['ratio_thresh'])
         
-        # Match features 
-        matches = match_features(desc_pano, desc_next, ratio_thresh=matcher_params['ratio_thresh'])
-        
-        print(f"  Found {len(matches)} matches")
+        print(f"  Matches found: {len(matches):4d}")
         
         if len(matches) < 4:
-            print(f"  Warning: Only {len(matches)} matches found, skipping image {i}")
+            print(f"  ⚠ WARNING: Only {len(matches)} matches found, skipping image {order[i]}")
             continue
         
         # Get matched points
-        pts_pano, pts_next = get_matched_points(kp_pano, kp_next, matches)
+        pts_pano, pts_next = get_matched_points(pano_kp, kp_next, matches)
         
-        # Estimate homography using deep learning
         H = estimator.estimate_homography(panorama, img_next, pts_pano, pts_next)
         
-        # Stitch with feathered blending
+        old_shape = panorama.shape
         panorama = stitch_image_pair(panorama, img_next, H)
+        print(f"  Panorama: {old_shape[:2]} → {panorama.shape[:2]}")
         
-        print(f"  Panorama size: {panorama.shape}")
+        # This is necessary because panorama has changed
+        print(f"  Recomputing panorama features for next iteration...")
+        corners_pano = detect_shi_tomasi_corners(panorama, max_corners=matcher_params['max_corners'])
+        pano_kp, pano_desc = compute_descriptors(panorama, corners_pano)
+        print(f"  New panorama keypoints: {len(pano_kp):4d}")
+        
+        iter_time = time.time() - iter_start
+        remaining_iters = len(ordered_images) - i - 1
+        est_remaining = remaining_iters * iter_time
+        print(f"  ⏱ Time: {iter_time:.1f}s (est. {est_remaining/60:.1f}m remaining)")
+        
+        gc.collect()
+    
+    total_time = time.time() - stitch_start
+    print("\n" + "="*80)
+    print(f"✓ Stitching complete in {total_time/60:.1f} minutes ({total_time:.1f}s)")
+    print("="*80)
     
     return panorama
 
+# MAIN
 def main():
     # Command line arguments
-    parser = argparse.ArgumentParser(description='MyAutoPano: Phase 2 - Deep Learning Panorama Stitching')
+    parser = argparse.ArgumentParser(
+        description='MyAutoPano: Phase 2 - Deep Learning Panorama Stitching (OPTIMIZED)',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+EXAMPLE USAGE:
+  Standard usage:
+    python Wrapper.py --ImagePath ./images/ --ModelPath best.pt
+  
+  For large datasets (40+ images) - use downsampling:
+    python Wrapper.py --ImagePath ./images/ --ModelPath best.pt --MaxDimension 1024
+  
+  Fewer features for speed:
+    python Wrapper.py --ImagePath ./images/ --ModelPath best.pt --NumFeatures 500
+        """
+    )
+    
     parser.add_argument('--ImagePath', type=str, required=True,
                        help='Path to images folder or pattern (e.g., "images/*.jpg")')
     parser.add_argument('--ModelPath', type=str, required=True,
@@ -559,20 +752,30 @@ def main():
                        help='Output panorama path (default: mypano.png)')
     parser.add_argument('--Device', type=str, default='cuda', choices=['cuda', 'cpu'],
                        help='Device for model inference (default: cuda)')
+    parser.add_argument('--MaxDimension', type=int, default=None,
+                       help='Optional: Downsample images to this max dimension (e.g., 1024 for speed)')
     
     args = parser.parse_args()
     
-    print("=" * 80)
-    print("MyAutoPano: Phase 2 - Deep Learning Panorama Stitching")
+    print("\n" + "=" * 80)
+    print(" " * 15 + "MyAutoPano: Phase 2 - Deep Learning Panorama Stitching")
+    print(" " * 25 + "(OPTIMIZED VERSION)")
     print("=" * 80)
     
     # Read images
-    print("\n[1/6] Reading images...")
-    images = read_images(args.ImagePath)
-    print(f"Loaded {len(images)} images")
+    print("\n[STEP 1/6] Reading images...")
+    print("-" * 80)
+    images = read_images(args.ImagePath, max_dimension=args.MaxDimension)
+    print(f"\n✓ Loaded {len(images)} images")
+    
+    # Provide optimization hints for large datasets
+    if len(images) > 30 and args.MaxDimension is None:
+        print("\n⚠ LARGE DATASET DETECTED!")
+        print(f"  You have {len(images)} images. Consider using --MaxDimension 1024 for faster processing.")
     
     # Initialize homography estimator
-    print("\n[2/6] Loading deep learning model...")
+    print("\n[STEP 2/6] Loading deep learning model...")
+    print("-" * 80)
     estimator = HomographyEstimator(args.ModelPath, device=args.Device)
     
     # Matcher parameters
@@ -581,37 +784,54 @@ def main():
         'ratio_thresh': args.RatioThresh,
     }
     
-    print(f"\n[3/6] Feature detection and matching parameters:")
-    print(f"  - Max corners: {matcher_params['max_corners']}")
-    print(f"  - Corner detector: Shi-Tomasi")
-    print(f"  - Descriptor: Custom patch-based (40x40 -> 8x8)")
-    print(f"  - Matching: Custom SSD with Lowe's ratio test")
-    print(f"  - Ratio threshold: {matcher_params['ratio_thresh']}")
-    print(f"  - Homography: Deep learning (Network.py)")
+    print(f"\n[STEP 3/6] Configuration:")
+    print("-" * 80)
+    print(f"  Corner detection: Shi-Tomasi (max {matcher_params['max_corners']} corners)")
+    print(f"  Descriptor: Custom patch-based (40×40 → 8×8)")
+    print(f"  Matching: Custom SSD with Lowe's ratio test (threshold={matcher_params['ratio_thresh']})")
+    print(f"  Homography: Deep learning (Network.py)")
+    print(f"  Blending: Feathered (distance transform)")
+    if args.MaxDimension:
+        print(f"  Image downsampling: max dimension = {args.MaxDimension}px")
+    
+    # OPTIMIZATION: Precompute all features
+    print("\n[STEP 4/6] Feature extraction (optimized with precomputation)...")
+    print("-" * 80)
+    corners_list, keypoints_list, descriptors_list = precompute_all_features(images, matcher_params)
     
     # Create panorama
-    print("\n[4/6] Creating panorama...")
-    panorama = create_panorama(images, estimator, matcher_params)
+    print("\n[STEP 5/6] Creating panorama...")
+    print("-" * 80)
+    panorama = create_panorama(images, corners_list, keypoints_list, descriptors_list, 
+                               estimator, matcher_params)
     
     # Save result
-    print("\n[5/6] Saving panorama...")
+    print("\n[STEP 6/6] Saving results...")
+    print("-" * 80)
     cv2.imwrite(args.OutputPath, panorama)
-    print(f"Saved: {args.OutputPath}")
-    print(f"Panorama size: {panorama.shape}")
+    print(f"✓ Saved panorama: {args.OutputPath}")
+    print(f"✓ Final panorama size: {panorama.shape}")
     
-    # Create preview
-    print("\n[6/6] Creating preview...")
-    plt.figure(figsize=(20, 10))
-    plt.imshow(cv2.cvtColor(panorama, cv2.COLOR_BGR2RGB))
-    plt.title('Panorama Result (Deep Learning + Custom Matching)')
-    plt.axis('off')
-    plt.tight_layout()
-    preview_path = args.OutputPath.replace('.png', '_preview.png')
-    plt.savefig(preview_path, dpi=150, bbox_inches='tight')
-    print(f"Saved preview: {preview_path}")
+    # Create preview (only for small sets to avoid memory issues)
+    if len(images) <= 15:
+        try:
+            plt.figure(figsize=(20, 10))
+            plt.imshow(cv2.cvtColor(panorama, cv2.COLOR_BGR2RGB))
+            plt.title(f'Panorama Result ({len(images)} images, Deep Learning + Custom Matching)')
+            plt.axis('off')
+            plt.tight_layout()
+            preview_path = args.OutputPath.replace('.png', '_preview.png')
+            plt.savefig(preview_path, dpi=150, bbox_inches='tight')
+            print(f"✓ Saved preview: {preview_path}")
+        except Exception as e:
+            print(f"Could not create preview: {e}")
+    else:
+        print(f"Skipping preview generation (too many images: {len(images)})")
     
-    print("\nDone!")
+    print("\n" + "=" * 80)
+    print(" " * 35 + "✓ ALL DONE!")
     print("=" * 80)
+    print()
 
 
 if __name__ == "__main__":

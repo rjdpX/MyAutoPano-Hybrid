@@ -1,24 +1,6 @@
 #!/usr/bin/env python3
 """
-Phase 2 Wrapper (PURE DL ORDERING + PURE DL HOMOGRAPHY)
-------------------------------------------------------
-- No classical features/corners/descriptors/matching.
-- Uses only HomographyNet predictions to:
-  (1) compute pairwise overlap score between every image pair
-  (2) estimate pairwise homography i->j
-  (3) build an image order (like the classical all-pairs matching count)
-  (4) stitch along that order
-
-Requires:
-  pip install kornia
-
-Run:
-  python3 wrapper_dl_only_allpairs.py \
-    --ImagePath /path/to/images \
-    --ModelPath /path/to/best.pt \
-    --OutputPath pano.png \
-    --ResizeScale 0.25 \
-    --Device cuda
+Phase 2 Wrapper pure deep learning homography estimation + stitching.
 """
 
 import argparse
@@ -36,10 +18,7 @@ import kornia.geometry.transform as KT
 
 from Network.Network import Homographynet  # uses only the network
 
-
-# =========================
 # Utilities
-# =========================
 
 PATCH = 128
 HALF = PATCH // 2
@@ -94,11 +73,6 @@ def is_valid_H(H: Optional[np.ndarray]) -> bool:
         return False
     return True
 
-
-# =========================
-# Pure DL Pairwise Estimator
-# =========================
-
 class PureDLHomography:
     """
     Given two images A and B, estimate:
@@ -108,11 +82,25 @@ class PureDLHomography:
     """
     def __init__(self, model_path: str, device: str = "cuda"):
         self.device = torch.device(device if (device == "cuda" and torch.cuda.is_available()) else "cpu")
-        self.model = Homographynet(in_channels=2).to(self.device)
+        self.model = Homographynet(InputSize=128, OutputSize=8).to(self.device)
 
-        ckpt = torch.load(model_path, map_location=self.device)
-        state = ckpt["model_state_dict"] if isinstance(ckpt, dict) and "model_state_dict" in ckpt else ckpt
-        self.model.load_state_dict(state)
+        #self.model = Homographynet(in_channels=2).to(self.device)
+
+        # ckpt = torch.load(model_path, map_location=self.device)
+        # state = ckpt["model_state_dict"] if isinstance(ckpt, dict) and "model_state_dict" in ckpt else ckpt
+        # self.model.load_state_dict(state)
+        ckpt = torch.load(model_path, map_location=self.device, weights_only=False)
+        state = ckpt["model_state_dict"] if (isinstance(ckpt, dict) and "model_state_dict" in ckpt) else ckpt
+
+        # strip "model." prefix if present
+        state = {k.replace("model.", ""): v for k, v in state.items()}
+
+        drop_prefixes = ("localization.", "fc_loc.")
+        state = {k: v for k, v in state.items() if not k.startswith(drop_prefixes)}
+
+        missing, unexpected = self.model.load_state_dict(state, strict=False)
+        print(f"[INFO] Loaded weights with strict=False. Missing={len(missing)}, Unexpected={len(unexpected)}")
+
         self.model.eval()
 
         base = np.array([[0, 0],
@@ -205,7 +193,7 @@ class PureDLHomography:
                             [0, PATCH - 1]], dtype=np.float32)
 
         scored = []  # list of (best_err, src4, dst4)
-        # We do: for each anchor patch in A, search candidate patches in B around it
+        # for each anchor patch in A, search candidate patches in B around it
         for cy in ys:
             for cx in xs:
                 # jitter anchor center
@@ -286,10 +274,7 @@ class PureDLHomography:
             score = float(BIG)
         return score, H
 
-
-# =========================
-# Deep-only ordering (all pairs)
-# =========================
+# Deep-only ordering 
 
 def estimate_order_allpairs_dl(
     estimator: PureDLHomography,
@@ -299,8 +284,8 @@ def estimate_order_allpairs_dl(
     params: Dict,
 ) -> Tuple[List[int], np.ndarray]:
     """
-    Like your classical code: compute something for every i<->j.
-    Here: compute deep-only overlap score for each directed pair i->j.
+    compute something for every i<->j.
+    compute deep-only overlap score for each directed pair i->j.
     Returns:
       order list, score matrix (n,n)
     """
@@ -344,7 +329,7 @@ def estimate_order_allpairs_dl(
     used = {hub}
     print(f"\n[ORDER] Start(hub) = {hub}  (hub_score={hub_val:.4f})")
 
-    # Greedy like your classical order builder
+    # Greedy like order builder
     while len(order) < n:
         cur = order[-1]
         best_j = None
@@ -371,16 +356,9 @@ def estimate_order_allpairs_dl(
     print(f"\n[ORDER] Final order: {order}")
     return order, scores
 
-
-# =========================
-# Stitching (no classical matching)
-# =========================
+# Stitching 
 
 def stitch_pair(img_base: np.ndarray, img_next: np.ndarray, H_next_to_base: np.ndarray) -> np.ndarray:
-    """
-    Warp img_next into img_base coords using H_next_to_base and feather blend.
-    (Same style as your previous stitcher, simplified)
-    """
     h1, w1 = img_base.shape[:2]
     h2, w2 = img_next.shape[:2]
 
@@ -457,11 +435,7 @@ def create_panorama_dl_only(images: List[np.ndarray], order: List[int], estimato
         print(f"  pano shape: {pano.shape}")
 
     return pano
-
-
-# =========================
 # Main
-# =========================
 
 def main():
     parser = argparse.ArgumentParser()
